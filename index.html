@@ -61,6 +61,9 @@ input,select{font:inherit;font-size:16px;color:inherit;background:var(--bg);bord
 pre{font-size:12px;background:var(--bg);border-radius:10px;padding:10px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 dialog{border:0;border-radius:16px;background:var(--card);color:var(--ink);width:min(92vw,420px);padding:18px}
 dialog::backdrop{background:#0008}
+.ft{display:grid;gap:8px;margin:8px 0}.ft div{background:var(--btn);border-radius:12px;padding:10px 12px}.ft b{display:block}.ft span{color:var(--mute);font-size:14px}
+details details{margin:10px 0 0;padding:0 0 0 4px}details details>summary{font-weight:600;color:var(--ink)}
+#help p{margin:8px 0}
 .banner{background:var(--bad);color:#fff;border-radius:12px;padding:10px 12px;margin:0 0 12px;font-weight:600}
 [hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -79,7 +82,7 @@ dialog::backdrop{background:#0008}
   <div class="fault" id="fault" hidden>
     <b id="faultTitle"></b>
     <p id="faultAdvice"></p>
-    <small id="faultRaw"></small>
+    <small id="faultRaw"></small> <small><a href="#help" style="color:inherit">Fault help</a></small>
   </div>
 
   <section id="needMac" hidden>
@@ -157,6 +160,55 @@ dialog::backdrop{background:#0008}
       <label class="row" style="color:inherit"><input type="checkbox" id="wake" style="width:auto"> Keep the screen on while this page is open</label>
       <h2 style="margin-top:16px">Connecting</h2>
       <p class="hint">With the Chrome flag "Use the new permissions backend for Web Bluetooth" turned on, the app reconnects to the heater by itself when you open it. If Chrome can't hear the heater on the first try, it stops and asks you to tap Connect and pick it from the list. Once connected, it reconnects by itself after drops while the app stays open.</p>
+    </details>
+  </section>
+
+  <section id="help">
+    <details>
+      <summary>Help: wired display and fault codes</summary>
+      <p class="hint">From the Sunster TB10pro manual (A2409 display). Your 2409pro panel may differ in small ways; anything not in that manual is marked unverified.</p>
+
+      <details><summary>Buttons and modes</summary>
+        <p><b>Buttons:</b> Down, Ventilation, Gear/Max, Temperature, Shutdown, Up.</p>
+        <p><b>On:</b> with the heater off, press the mode button you want. <b>Off:</b> press Shutdown. It runs a cooldown before it stops; let it finish.</p>
+        <p><b>Modes</b> (press the mode button while running to cycle): LEL = level (gear), EP = temperature, RUE = constant temperature with automatic start/stop (turned on or off only from the app), SUP = strong heat, FRN = fan only. The last two exist on some boards only.</p>
+        <p><b>°F / °C:</b> hold Up for 3 seconds.</p>
+      </details>
+
+      <details><summary>Function menu (F codes)</summary>
+        <p><b>Enter:</b> while running, hold Shutdown 3 s until F0 shows. Up/Down picks an item, Ventilation opens it, Up/Down changes it, Shutdown saves and exits.</p>
+        <p><b>F0</b> clock, 24-hour. Safe.<br>
+        <b>F4</b> voice language: German, English, Russian or Mute (shortcut: hold Down 3 s). Safe.<br>
+        <b>F5</b> temperature offset, −9 to +9 °C. Corrects the room reading if it's off. Safe.<br>
+        <b>F8</b> altitude unit, km or kft. Safe.<br>
+        <b>F9</b> backlight 0–100. It dims after 120 s; 100 never dims, 0 is off. Safe.<br>
+        <b>Fb</b> room temperature source: ON = wireless remote (your A2422 puck), oF = panel sensor. If the remote drops out, the panel's own reading takes over.</p>
+        <p class="hint">F1, F2, F3, F6, F7 and Fa aren't in the manual I found (unverified). If one of them shows a tank size or pump size, see "Settings not to touch" below.</p>
+      </details>
+
+      <details><summary>Engineering menu (read-only)</summary>
+        <p><b>Enter:</b> while running, hold Up and Down together for 3 s. Up/Down steps through:</p>
+        <p><b>En00</b> firmware version · <b>En01</b> last fault code · <b>En02</b> combustion chamber temperature · <b>En03</b> supply voltage · <b>En04</b> current gear · <b>En05</b> panel temperature · <b>En06</b> altitude · <b>En07</b> remote pairing · <b>En08</b> last four digits of the Bluetooth ID.</p>
+        <p class="hint">No fuel level is listed here. If your panel shows one somewhere, tell me which screen; the heater doesn't send a fuel level over Bluetooth.</p>
+      </details>
+
+      <details><summary>Pairing the CO remote and key fob</summary>
+        <p><b>A2422 CO remote (sub-device):</b> heater off, hold Shutdown + Up 3 s. "Add" flashes; "Suc" means paired. To clear pairings, hold Down 3 s at "Add" until "CL" shows.</p>
+        <p><b>Key-fob remote:</b> heater off, hold Up 3 s until "P-1", then press any button on the fob. To clear: hold Shutdown while connecting power, about 7 s, until "5C" shows.</p>
+        <p><b>CO remote alarm levels:</b> under 300 ppm fine; 300+ warning beeps; 500+ the heater is shut down.</p>
+      </details>
+
+      <details><summary>Settings not to touch</summary>
+        <p><b>Pump size</b> (16 / 22 / 28 / 32 µl; yours reports 22 µl). It must match the pump actually fitted. The wrong value means the wrong amount of fuel per stroke: too much gives smoke and carbon build-up, too little gives flameouts (E-08) and failed starts (E-10). Only change it if you replace the pump.</p>
+        <p><b>Tank size</b> (yours reports 5 L). Changing it doesn't change how the heater burns; it's there for the heater's own fuel figure, if it has one.</p>
+        <p><b>Firmware update (OTA) and factory reset.</b> Leave these alone unless Sunster support tells you to.</p>
+        <p class="hint">This app never writes any of these settings.</p>
+      </details>
+
+      <details><summary>Fault codes</summary>
+        <div id="faultTable"></div>
+        <p class="hint">Codes and checks are from the TB10pro manual. "Low battery" (code 2) comes from the Sunster app's table, not the manual. The extra notes on air in the line and exhaust wind are general diesel-heater experience, not Sunster's.</p>
+      </details>
     </details>
   </section>
 

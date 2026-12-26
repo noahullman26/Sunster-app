@@ -141,6 +141,21 @@ const ADVICE = [
   [/fan|motor/i, 'The blower motor is not turning at the speed it expects. Check for a blockage at the fan or a loose connector.', 'warn'],
 ];
 
+// Manual's causes and checks for the TB10pro (XMZ boards), for the Help table.
+export const MANUAL_CHECKS = {
+  1: 'Supply voltage outside range (12 V system: 9-18 V). Check the power supply and the main harness plug.',
+  2: 'Battery or supply voltage low. Check the supply under load.',
+  3: 'Check the glow plug connector. Replace the glow plug if it is bad, or the main board if that is.',
+  4: 'Check the fuel pump plug and harness for a break. Replace the pump if it is bad.',
+  5: 'Clear anything blocking the air intake or the hot-air outlet, including kinked ducting.',
+  6: 'Check for a jammed fan wheel, a loose plug, or the fan wheel\'s sensor magnet. Replace the fan or board if bad.',
+  7: 'Air intake sensor fault. The manual says replace the main board if it is faulty.',
+  8: 'Fuel ran low or the flame went out. Refill. If the tank wasn\'t empty: air in the fuel line (loose clamp or fitting), a clogged filter, or wind blowing back into the exhaust.',
+  9: 'Check the overheat sensor connector. Replace the sensor or board if bad.',
+  10: 'Two ignition attempts failed. Check the fuel pump ticks, and that the fuel line isn\'t waxed (cold), blocked or full of air. Carboned glow plug is next.',
+  11: 'CO above limit. Open up and get out of the space now. Don\'t restart until you have found the cause (exhaust leak or exhaust blowing back aboard).',
+};
+
 export function describeFault(family, code) {
   if (!code && family !== 'JW') return null;
   const row = (FAULTS[family] || {})[code];
