@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=17';
-import * as F from './fuel.js?v=17';
+import * as P from './protocol.js?v=18';
+import * as F from './fuel.js?v=18';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -30,7 +30,7 @@ let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
-const APP_VERSION = 17;
+const APP_VERSION = 18;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
@@ -263,7 +263,7 @@ function onStatus(s) {
   if (s.mode === 'temperature' && s.target) LS.set('lastTarget', s.target);
   const now = Date.now();
   if (!trend.length || now - trend[trend.length - 1].t >= 30000) {
-    trend.push({ t: now, c: s.caseTemp, v: s.volts, r: s.running ? 1 : 0, p: s.runStep });
+    trend.push({ t: now, c: s.caseTemp, rm: s.cabin, v: s.volts, r: s.running ? 1 : 0, p: s.runStep });
     trend = trend.filter(x => now - x.t < 6 * 3.6e6);
     LS.set('trend', trend);
   }
@@ -378,13 +378,15 @@ function render() {
   const s = st;
   const fresh = s && Date.now() - link.lastStatusAt < 15000;
   $('cabin').textContent = s ? fmtC(s.cabin) : '--';
+  $('cabin').style.opacity = s && !fresh ? '0.45' : '';
+  const asOf = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   let line = !s ? (connected ? 'Waiting for the heater' : 'Tap Connect to find the heater')
     : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtC(s.targetC)}${s.level ? `, gear ${s.level}` : ''}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
       : 'Off';
-  if (s && s.running && s.phase === 'Standby') line = s.autoStartStop ? `Off, waiting (auto start/stop) · restarts when the room cools below ${fmtC(s.targetC)}` : 'On, standing by';
+  if (s && s.running && s.phase === 'Standby') line = s.autoStartStop ? 'Off, waiting (auto start/stop) · restarts when the room cools' : 'On, standing by';
   else if (s && s.running && s.phase === 'Cooling down') line = 'Cooling down (not burning)';
   else if (s && s.phase && s.phase !== 'Running') line = `${s.phase} · ` + line;
-  if (s && !fresh) line += ' · last seen ' + ago(link.lastStatusAt);
+  if (s && !fresh) line += ` · last reading ${asOf(link.lastStatusAt)} (${ago(link.lastStatusAt)})`;
   $('stateLine').textContent = line;
 
   const p = $('power');
@@ -426,8 +428,8 @@ function render() {
   const oc = outsideC();
   const fc = s ? F.forecast(fuel, s, oc) : null;
   const h = s ? F.hoursLeft(fuel, s, oc) : null;
-  $('fuelL').textContent = `${left.toFixed(2)} L of ${tank}`;
-  $('fuelH').textContent = h == null ? (s && !s.running ? 'heater off' : '') : `about ${h < 10 ? h.toFixed(1) : Math.round(h)} h at ${fc.basis === 'history' ? 'these conditions' : 'this setting'}`;
+  $('fuelL').textContent = `est. ${left.toFixed(2)} L of ${tank}`;
+  $('fuelH').textContent = h == null ? (s && !s.running ? 'heater off' : '') : `est. ${h < 10 ? h.toFixed(1) : Math.round(h)} h at ${fc.basis === 'history' ? 'these conditions' : 'this setting'}`;
   const pct = clamp(left / tank * 100, 0, 100);
   $('gaugeBar').style.width = pct + '%';
   const low = left <= fuel.cfg.lowWarnL;
@@ -439,7 +441,7 @@ function render() {
   $('fuelNote').textContent = notes.join(' ');
   $('lowfuel').hidden = !low;
   if (low) {
-    $('lowfuel').textContent = `Fuel low: about ${left.toFixed(2)} L left${h ? `, roughly ${h.toFixed(1)} h` : ''}. Refill before it shuts down with E-08.`;
+    $('lowfuel').textContent = `Fuel low (estimate): about ${left.toFixed(2)} L left${h ? `, roughly ${h.toFixed(1)} h` : ''}. Refill before it shuts down with E-08.`;
     if (!lowAlerted) { lowAlerted = true; LS.set('lowAlerted', true); alertLow(left); }
   }
 
@@ -453,11 +455,11 @@ function render() {
   // readings
   const rd = [];
   if (s) {
+    if (!fresh) rd.push(['Last reading', `${asOf(link.lastStatusAt)} (not live)`]);
     rd.push(['Room (heater sensor)', fmtC(s.cabin, 1)]);
-    rd.push(['Heater case', fmtC(s.caseTemp)]);
     rd.push(['Supply voltage', `${s.volts.toFixed(1)} V`]);
     rd.push(['CO', s.coPpm == null ? 'not reported' : `${s.coPpm.toFixed(0)} ppm`]);
-    rd.push(['Outside', oc == null ? (prefs.outsideOn ? 'looking up' : 'off') : fmtC(oc)]);
+    rd.push(['Outside (Open-Meteo)', oc == null ? (prefs.outsideOn ? 'looking up' : 'off') : `${fmtC(oc)} at ${asOf(outside.at)}`]);
     rd.push(['Burn now (est.)', `${(F.tableRate(s, fuel.cfg) * fuel.factor).toFixed(2)} L/h`]);
   }
   $('readings').innerHTML = rd.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') || '<p class="hint">Nothing yet.</p>';
@@ -470,7 +472,7 @@ function render() {
     ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
     ['Last reply', link.lastRx ? ago(link.lastRx) : '--'],
   ];
-  if (s) dg.push(['Temperatures', `room ${fmtC(s.cabin, 1)}, case ${fmtC(s.caseTemp)}, target ${fmtC(s.targetC)}`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting == null ? 'not reported' : `${s.tankSetting * 5} L (index ${s.tankSetting})`], ['Pump setting', s.pumpSetting == null ? 'not reported' : (['16', '22', '28', '32'][s.pumpSetting] ? `${['16', '22', '28', '32'][s.pumpSetting]} µl pump` : s.pumpSetting)], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
+  if (s) dg.push(['Temperatures', `room ${fmtC(s.cabin, 1)}, target ${fmtC(s.targetC)}`], ['Heater case (unit unverified)', `raw ${s.caseTemp} · ${fmtC(s.caseTemp)} if the raw value is Celsius`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting (unverified)', s.tankSetting == null ? 'not reported' : `raw ${s.tankSetting}`], ['Pump setting (unverified)', s.pumpSetting == null ? 'not reported' : `raw ${s.pumpSetting}`], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
   $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
 }
@@ -493,9 +495,15 @@ function renderTrend(s) {
   // Start a new line segment after a gap (app closed or backgrounded) instead of drawing across it.
   const path = (f, key) => pts.map((p, i) => `${i && p.t - pts[i - 1].t <= 3 * 60e3 ? 'L' : 'M'}${x(p.t).toFixed(1)},${f(p[key]).toFixed(1)}`).join('');
   const hrs = ((t1 - t0) / 3.6e6).toFixed(1);
-  svg.innerHTML = `<path d="${path(yc, 'c')}" fill="none" stroke="#ff7a1a" stroke-width="2"/>`
+  // Room line: only points that carry a room reading (older saved points don't).
+  const rp = pts.filter(p => p.rm != null), rs = rp.map(p => p.rm);
+  const rMin = rs.length ? Math.min(...rs) - 1 : 0, rMax = rs.length ? Math.max(...rs) + 1 : 1;
+  const yr = r => H - pad - (H - 2 * pad) * (r - rMin) / (rMax - rMin);
+  const rpath = rp.map((p, i) => `${i && p.t - rp[i - 1].t <= 3 * 60e3 ? 'L' : 'M'}${x(p.t).toFixed(1)},${yr(p.rm).toFixed(1)}`).join('');
+  svg.innerHTML = `<path d="${path(yc, 'c')}" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="3 3"/>`
+    + (rp.length > 1 ? `<path d="${rpath}" fill="none" stroke="#ff7a1a" stroke-width="2"/>` : '')
     + `<path d="${path(yv, 'v')}" fill="none" stroke="#4aa3ff" stroke-width="1.5"/>`
-    + `<text x="6" y="14" fill="#ff7a1a" font-size="11">case ${esc(fmtC(cs[cs.length - 1]))} (max ${esc(fmtC(Math.max(...cs)))})</text>`
+    + `<text x="6" y="14" fill="#ff7a1a" font-size="11">room ${rs.length ? esc(fmtC(rs[rs.length - 1], 1)) : '--'}</text>`
     + `<text x="${W - 6}" y="14" fill="#4aa3ff" font-size="11" text-anchor="end">${vs[vs.length - 1].toFixed(1)} V (low ${Math.min(...vs).toFixed(1)})</text>`
     + `<text x="${W - 6}" y="${H - 6}" fill="currentColor" opacity=".6" font-size="10" text-anchor="end">last ${hrs} h</text>`;
   // Flameout hint: running for the whole last 10 min, case down 30%+ from its peak and below 80 C.
@@ -518,8 +526,8 @@ function renderClock(s) {
     if (s.autoStartStop) {
       const w = autoSwing();
       const waiting = !s.running || s.phase === 'Standby';
-      if (waiting) auto = w.restart != null ? `waiting, restarts near ${fmtC(s.targetC + w.restart)}` : 'waiting for the room to cool';
-      else auto = w.stop != null ? `heating, stops near ${fmtC(s.targetC + w.stop)}` : 'heating';
+      if (waiting) auto = w.restart != null ? `waiting, restarted near ${fmtC(s.targetC + w.restart)} before (seen ${w.n} times)` : 'waiting for the room to cool';
+      else auto = w.stop != null ? `heating, stopped near ${fmtC(s.targetC + w.stop)} before (seen ${w.n} times)` : 'heating';
     }
     rows.push(['Auto start/stop', auto]);
     rows.push(['Run phase', s.phase || (s.runStep != null ? `step ${s.runStep}` : '--')]);
