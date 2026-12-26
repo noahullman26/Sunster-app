@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heater</title>
+<meta name="theme-color" content="#0d1b2a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#f4f6f8,#0d1b2a);--card:light-dark(#fff,#13263a);--ink:light-dark(#0d1b2a,#e8eef4);
+  --mute:light-dark(#5b6b7b,#93a7bb);--line:light-dark(#dde3ea,#20384f);--acc:#ff7a1a;--ok:#2fb36f;
+  --warn:#e8a400;--bad:#e5484d;--btn:light-dark(#e9eef3,#1b3149)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+main{max-width:560px;margin:0 auto;padding:12px 14px 40px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 10px}
+h1{font-size:22px;margin:0;font-weight:650}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:99px;background:var(--btn);font-size:14px;white-space:nowrap}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--mute)}
+.pill[data-s=on] .dot{background:var(--ok)}.pill[data-s=busy] .dot{background:var(--warn)}.pill[data-s=bad] .dot{background:var(--bad)}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:0 0 12px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center}
+.big{font-size:52px;font-weight:650;line-height:1;letter-spacing:-.02em}
+.sub{color:var(--mute);font-size:15px;margin-top:6px}
+button{font:inherit;color:inherit;background:var(--btn);border:0;border-radius:12px;min-height:44px;padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.power{width:96px;height:96px;border-radius:50%;font-size:17px;font-weight:650;background:var(--btn);border:3px solid var(--line)}
+.power[data-on="1"]{background:var(--acc);color:#fff;border-color:var(--acc)}
+.primary{background:var(--acc);color:#fff;font-weight:600}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px}
+.seg button[aria-pressed=true]{background:var(--acc);color:#fff}
+.stepper{display:grid;grid-template-columns:64px minmax(0,1fr) 64px;gap:8px;align-items:center}
+.stepper button{font-size:26px;height:56px}
+.stepper output{text-align:center;font-size:30px;font-weight:650}
+.hint{color:var(--mute);font-size:14px;margin:8px 0 0}
+.fault{border-radius:16px;padding:14px;margin:0 0 12px;color:#111;background:var(--warn)}
+.fault[data-l=danger]{background:var(--bad);color:#fff}
+.fault b{font-size:19px;display:block}
+.fault p{margin:6px 0 0}
+.fault small{opacity:.8}
+.gauge{height:22px;border-radius:11px;background:var(--btn);overflow:hidden;margin:10px 0 6px}
+.gauge i{display:block;height:100%;background:var(--ok);width:50%;transition:width .4s}
+.gauge[data-low="1"] i{background:var(--bad)}
+.fuelnum{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.fuelnum strong{font-size:30px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.grid div{background:var(--btn);border-radius:12px;padding:10px 12px}
+.grid span{display:block;color:var(--mute);font-size:13px}
+.grid b{font-size:20px;font-weight:600}
+h2{font-size:17px;margin:0 0 4px}
+details>summary{cursor:pointer;font-weight:600;min-height:32px;list-style-position:inside}
+label{display:block;margin:12px 0 4px;font-size:14px;color:var(--mute)}
+input,select{font:inherit;font-size:16px;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;width:100%}
+.rates{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.rates input{padding:8px 4px;text-align:center}
+pre{font-size:12px;background:var(--bg);border-radius:10px;padding:10px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+dialog{border:0;border-radius:16px;background:var(--card);color:var(--ink);width:min(92vw,420px);padding:18px}
+dialog::backdrop{background:#0008}
+.banner{background:var(--bad);color:#fff;border-radius:12px;padding:10px 12px;margin:0 0 12px;font-weight:600}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Heater</h1>
+    <span class="pill" id="pill" data-s="off"><span class="dot"></span><span id="pillText">Not connected</span></span>
+  </header>
+
+  <div class="banner" id="nobt" hidden>This browser can't use Bluetooth. Open this page in Chrome on Android.</div>
+  <div class="banner" id="lowfuel" hidden></div>
+
+  <div class="fault" id="fault" hidden>
+    <b id="faultTitle"></b>
+    <p id="faultAdvice"></p>
+    <small id="faultRaw"></small>
+  </div>
+
+  <section id="needMac" hidden>
+    <h2>The heater wants its Bluetooth address</h2>
+    <p class="hint" style="margin-top:0">Your heater encrypts its data with its own Bluetooth address (MAC), and Chrome doesn't tell web pages that address. Open nRF Connect, scan, and copy the address shown under the heater's name (looks like DC:32:62:35:28:D3). Then paste it in Settings below.</p>
+  </section>
+
+  <section>
+    <div class="hero">
+      <div>
+        <div class="big" id="cabin">--</div>
+        <div class="sub" id="stateLine">Tap Connect to find the heater</div>
+      </div>
+      <button class="power" id="power" data-on="0" disabled>On</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="connect">Connect</button>
+      <button id="disconnect" hidden>Disconnect</button>
+    </div>
+  </section>
+
+  <section>
+    <div class="seg" role="group" aria-label="Mode">
+      <button id="modeLevel" aria-pressed="true">Level</button>
+      <button id="modeTemp" aria-pressed="false">Temperature</button>
+    </div>
+    <div class="stepper">
+      <button id="minus" aria-label="Lower">−</button>
+      <output id="setVal">5</output>
+      <button id="plus" aria-label="Higher">+</button>
+    </div>
+    <p class="hint" id="setHint">Changes go to the heater only while it's running. While it's off, this is what it starts with.</p>
+  </section>
+
+  <section>
+    <h2>Fuel (estimated)</h2>
+    <div class="fuelnum"><strong id="fuelL">-- L</strong><span id="fuelH" class="sub"></span></div>
+    <div class="gauge" id="gauge"><i id="gaugeBar"></i></div>
+    <p class="hint" id="fuelNote"></p>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="filled">I filled it</button>
+      <button id="notify">Allow alerts</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Live readings</h2>
+    <div class="grid" id="readings"></div>
+  </section>
+
+  <section>
+    <details id="settings">
+      <summary>Settings</summary>
+      <label for="mac">Heater Bluetooth address (MAC)</label>
+      <input id="mac" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="DC:32:62:35:28:D3">
+      <label for="pin">Heater PIN (factory default 1234)</label>
+      <input id="pin" inputmode="numeric" maxlength="4" placeholder="1234">
+      <label for="tank">Tank size (litres)</label>
+      <input id="tank" type="number" step="0.1" min="0.5" max="50">
+      <label for="low">Warn me when this much is left (litres)</label>
+      <input id="low" type="number" step="0.1" min="0">
+      <label>Burn rate by level, litres per hour (before learning)</label>
+      <div class="rates" id="rates"></div>
+      <label for="maxRate">Max / strong heat mode (L/h)</label>
+      <input id="maxRate" type="number" step="0.01" min="0">
+      <p class="hint" id="factorLine"></p>
+      <div class="row" style="margin-top:10px">
+        <button id="saveSettings" class="primary">Save</button>
+        <button id="resetLearn">Forget learned burn rate</button>
+      </div>
+      <label class="row" style="color:inherit"><input type="checkbox" id="wake" style="width:auto"> Keep the screen on while this page is open</label>
+    </details>
+  </section>
+
+  <section>
+    <details>
+      <summary>Diagnostics</summary>
+      <div class="grid" id="diag" style="margin-top:10px"></div>
+      <label>Last frame from the heater (decrypted)</label>
+      <pre id="raw">none yet</pre>
+      <label>Log</label>
+      <pre id="log"></pre>
+      <div class="row"><button id="copyLog">Copy log</button><button id="pickAll">Pick a different heater</button></div>
+    </details>
+  </section>
+</main>
+
+<dialog id="fillDlg">
+  <form method="dialog" id="fillForm">
+    <h2>Filled the tank</h2>
+    <label for="added">How much did you pour in? (litres, optional)</label>
+    <input id="added" type="number" step="0.05" min="0" inputmode="decimal">
+    <label class="row" style="color:inherit"><input type="checkbox" id="toFull" checked style="width:auto"> Filled to the top</label>
+    <p class="hint">If you enter the amount and filled to the top, the app compares it with its estimate and adjusts the burn rate. Ten or so fills and it should be close.</p>
+    <div class="row" style="margin-top:12px">
+      <button value="ok" class="primary">Save</button>
+      <button value="cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

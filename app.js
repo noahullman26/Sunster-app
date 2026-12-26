@@ -1,0 +1,517 @@
+// Heater app: Web Bluetooth link, UI and fuel estimate.
+// Talks only status, power, level and target temperature. It never writes the
+// heater's settings and has no way to override its safety shutdowns or the CO
+// remote; those live in the heater's own controller.
+import * as P from './protocol.js';
+import * as F from './fuel.js';
+
+const $ = id => document.getElementById(id);
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('sunster.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('sunster.' + k, JSON.stringify(v)); } catch { /* ignore */ } },
+};
+
+// ---------- state ----------
+const prefs = Object.assign({ mac: '', pin: 1234, mode: 'level', level: 5, tempC: 22, tempF: 72, wake: false, outsideOn: false }, LS.get('prefs', {}));
+let fuel = F.load();
+const link = {
+  device: null, ch: null, wch: null, status: 'off', // off | connecting | on | locked
+  proto: 'unknown', authed: false, handshakeAt: 0,
+  lastRx: 0, lastStatusAt: 0, buf: new Uint8Array(0), bufAt: 0,
+  retry: 0, retryTimer: null, pollTimer: null, wantConnected: false,
+  queue: Promise.resolve(), probeFlip: false,
+};
+let st = null; // last decoded status
+let outside = LS.get('outside', null); // {c, at}
+let lowAlerted = LS.get('lowAlerted', false);
+
+// ---------- log ----------
+const logLines = [];
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  logLines.push(`${t} ${msg}`);
+  if (logLines.length > 300) logLines.shift();
+  $('log').textContent = logLines.slice(-80).join('\n');
+}
+
+// ---------- connection ----------
+function setPill(s, text) { $('pill').dataset.s = s; $('pillText').textContent = text; }
+
+async function pick() {
+  if (!navigator.bluetooth) return;
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: P.SERVICE_UUIDS });
+    useDevice(dev);
+    LS.set('deviceName', dev.name || '');
+    const m = P.normalizeMac((dev.name || '').match(/[0-9a-f]{2}([:-]?[0-9a-f]{2}){5}/i)?.[0]);
+    if (m && !prefs.mac) { prefs.mac = m; LS.set('prefs', prefs); fillSettings(); }
+    link.wantConnected = true;
+    open();
+  } catch (e) { log('Picker closed: ' + e.message); }
+}
+
+function useDevice(dev) {
+  if (link.device === dev) return;
+  link.device = dev;
+  dev.addEventListener('gattserverdisconnected', onDrop);
+}
+
+async function open() {
+  const dev = link.device;
+  if (!dev || link.status === 'connecting') return;
+  clearTimeout(link.retryTimer);
+  link.status = 'connecting'; render();
+  setPill('busy', link.retry ? `Reconnecting (try ${link.retry + 1})` : 'Connecting');
+  try {
+    const server = await withTimeout(dev.gatt.connect(), 12000, 'connect');
+    let ch = null, wch = null;
+    for (const svcId of P.SERVICE_UUIDS) {
+      let svc; try { svc = await server.getPrimaryService(svcId); } catch { continue; }
+      const chars = [];
+      for (const cid of P.CHAR_CANDIDATES[svcId]) { try { chars.push(await svc.getCharacteristic(cid)); } catch { /* not there */ } }
+      ch = chars.find(c => c.properties.notify || c.properties.indicate);
+      wch = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+      if (ch && wch) { log(`Using service ${svcId.slice(4, 8)}`); break; }
+    }
+    if (!ch || !wch) throw new Error('No heater service found on this device');
+    link.ch = ch; link.wch = wch;
+    ch.addEventListener('characteristicvaluechanged', onNotify);
+    await ch.startNotifications();
+    link.status = 'on'; link.retry = 0; link.authed = false; link.lastRx = Date.now(); link.lastStatusAt = 0;
+    log('Connected to ' + (dev.name || 'heater'));
+    setPill('busy', 'Waking heater');
+    await sleep(300);
+    await send(P.AA.status(pin()), 'wake'); // same opening ping the Home Assistant integration uses
+    const mac = P.normalizeMac(prefs.mac);
+    if (link.proto === 'v21' && mac) { link.handshakeAt = Date.now(); await send(P.xorV21(P.V21.handshake(pin()), mac), 'PIN handshake'); }
+    startPolling();
+  } catch (e) {
+    log('Connect failed: ' + e.message);
+    link.status = 'off';
+    try { dev.gatt.disconnect(); } catch { /* ignore */ }
+    scheduleRetry();
+  }
+  render();
+}
+
+function onDrop() {
+  log('Bluetooth link dropped');
+  stopPolling();
+  F.markDisconnected(fuel); F.save(fuel);
+  link.status = 'off'; link.authed = false; link.ch = null; link.wch = null;
+  render();
+  scheduleRetry();
+}
+
+function scheduleRetry() {
+  if (!link.wantConnected || !link.device) { setPill('off', 'Not connected'); return; }
+  const delays = [1, 2, 4, 8, 15, 30];
+  const d = delays[Math.min(link.retry, delays.length - 1)];
+  link.retry++;
+  setPill('bad', `Lost link, retrying in ${d}s`);
+  clearTimeout(link.retryTimer);
+  link.retryTimer = setTimeout(open, d * 1000);
+}
+
+function close() {
+  link.wantConnected = false;
+  clearTimeout(link.retryTimer);
+  stopPolling();
+  try { link.device?.gatt.disconnect(); } catch { /* ignore */ }
+  link.status = 'off'; setPill('off', 'Not connected'); render();
+}
+
+function startPolling() {
+  stopPolling();
+  link.pollTimer = setInterval(tick, 3000);
+  tick();
+}
+function stopPolling() { clearInterval(link.pollTimer); link.pollTimer = null; }
+
+function tick() {
+  if (link.status !== 'on') return;
+  const now = Date.now();
+  // Watchdog: a link that is "connected" but silent is the classic flaky
+  // Bluetooth state. Drop it and reconnect instead of waiting forever.
+  if (now - link.lastRx > 12000) {
+    log('No reply for 12 s, restarting the link');
+    try { link.device.gatt.disconnect(); } catch { /* ignore */ }
+    return;
+  }
+  send(statusFrame(), 'status');
+  updateAge();
+}
+
+function statusFrame() {
+  const mac = P.normalizeMac(prefs.mac);
+  if (link.proto === 'aa') return P.AA.status(pin());
+  if (link.proto === 'v21' || link.proto === 'cbff') return enc(P.V21.status(), mac);
+  // Not identified yet: alternate the two families' status requests.
+  link.probeFlip = !link.probeFlip;
+  return link.probeFlip ? P.AA.status(pin()) : enc(P.V21.status(), mac);
+}
+const enc = (b, mac) => (mac ? P.xorV21(b, mac) : b);
+const pin = () => Math.max(0, Math.min(9999, parseInt(prefs.pin, 10) || 1234));
+
+// Writes are serialized: Chrome rejects a second GATT write while one is in flight.
+function send(bytes, what) {
+  const job = async () => {
+    const w = link.wch;
+    if (!w || link.status !== 'on') return false;
+    const p = w.properties.writeWithoutResponse && w.writeValueWithoutResponse
+      ? w.writeValueWithoutResponse(bytes) : w.writeValueWithResponse(bytes);
+    await withTimeout(p, 3000, 'write');
+    if (what !== 'status') log(`Sent ${what}`);
+    return true;
+  };
+  const run = link.queue.then(job, job).catch(e => { log(`Write ${what} failed: ${e.message}`); return false; });
+  link.queue = run;
+  return run;
+}
+
+// ---------- incoming ----------
+function onNotify(ev) {
+  const v = ev.target.value;
+  const chunk = new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+  link.lastRx = Date.now();
+  const mac = P.normalizeMac(prefs.mac);
+  let r = P.classify(chunk, mac);
+  if (r.kind === 'unknown') {
+    // Long frames can arrive in pieces. Join pieces that come close together.
+    if (Date.now() - link.bufAt > 400) link.buf = new Uint8Array(0);
+    const b = new Uint8Array(link.buf.length + chunk.length); b.set(link.buf); b.set(chunk, link.buf.length);
+    link.buf = b; link.bufAt = Date.now();
+    r = P.classify(b, mac);
+    if (r.kind !== 'unknown') { link.buf = new Uint8Array(0); return handle(r, b); }
+    {
+      if (b.length > 160) link.buf = new Uint8Array(0);
+      if (b.length >= 46 && !mac) needMac(true);
+      $('raw').textContent = 'Not decoded yet: ' + P.hex(b);
+      return;
+    }
+  }
+  link.buf = new Uint8Array(0);
+  handle(r, chunk);
+}
+
+function handle(r, rawBytes) {
+  const mac = P.normalizeMac(prefs.mac);
+  if (r.kind === 'locked') {
+    if (link.proto !== 'v21') log('Heater uses Sunster V2.1 (locked until PIN handshake)');
+    link.proto = 'v21';
+    if (!mac) { needMac(true); setPill('bad', 'Needs heater address'); link.status = 'on'; return; }
+    if (!link.authed && Date.now() - link.handshakeAt > 4000) {
+      link.handshakeAt = Date.now();
+      send(P.xorV21(P.V21.handshake(pin()), mac), 'PIN handshake');
+    }
+    return;
+  }
+  if (r.kind === 'handshake') {
+    link.authed = r.ok;
+    log(r.ok ? 'PIN accepted' : 'PIN rejected by heater');
+    if (!r.ok) setPill('bad', 'PIN rejected, check Settings');
+    else send(statusFrame(), 'status');
+    return;
+  }
+  if (r.kind === 'ack') return;
+  if (r.kind !== 'status') return;
+  needMac(false);
+  if (r.aa) link.proto = 'aa';
+  else if (link.proto !== 'v21') link.proto = r.encrypted ? 'v21' : 'cbff';
+  $('raw').textContent = `${r.status.protocol}${r.encrypted ? ' (decrypted)' : ''}\n` + P.hex(rawBytes.length ? (r.encrypted && mac ? P.xorV21(rawBytes, mac) : rawBytes) : []);
+  onStatus(r.status);
+}
+
+function onStatus(s) {
+  const first = !st;
+  st = s;
+  link.lastStatusAt = Date.now();
+  setPill('on', 'Connected');
+  // Track the heater's own mode as "what to start with", unless you just changed it here.
+  if (Date.now() - userEditAt < 8000) { /* keep your pending change */ }
+  else if (s.mode === 'level' && s.level) { prefs.mode = 'level'; prefs.level = s.level; }
+  if (s.mode === 'temperature' && s.target) { prefs.mode = 'temperature'; if (s.unitF) prefs.tempF = s.target; else prefs.tempC = s.target; }
+  LS.set('prefs', prefs);
+  F.observe(fuel, s, Date.now(), outsideC());
+  F.save(fuel);
+  if (first) log(`First status: ${s.protocol}, ${s.running ? 'running' : 'off'}, ${s.volts} V`);
+  render();
+}
+
+function needMac(show) { $('needMac').hidden = !show; if (show) $('settings').open = true; }
+
+// ---------- commands ----------
+let pending = false;
+async function cmd(fn, label) {
+  if (link.status !== 'on' || pending) return;
+  pending = true; render();
+  try {
+    const bytes = await fn();
+    if (bytes) await send(bytes, label);
+    await sleep(700);
+    await send(statusFrame(), 'status');
+  } finally { pending = false; render(); }
+}
+
+function startParams() {
+  if (prefs.mode === 'temperature') return [2, st?.unitF ? prefs.tempF : prefs.tempC];
+  return [1, prefs.level];
+}
+function runParams() {
+  if (st && st.rawMode >= 1 && st.rawMode <= 4 && st.param) return [st.rawMode, st.param];
+  return startParams();
+}
+
+function powerToggle() {
+  const mac = P.normalizeMac(prefs.mac);
+  const on = !(st && st.running);
+  if (on && st?.fault && /CO/.test(st.fault.title)) return; // never restart from the app after a CO shutdown
+  if (link.proto === 'aa') return cmd(() => P.AA.power(on, pin()), on ? 'power on' : 'power off');
+  const [m, p] = on ? startParams() : runParams();
+  cmd(() => enc(on ? P.V21.powerOn(m, p) : P.V21.powerOff(m, p), mac), on ? 'power on' : 'power off');
+}
+
+function applySetting() {
+  // Only while running: on Sunster V2.1 a level or temperature frame also means "power on".
+  if (!st || !st.running) return;
+  const mac = P.normalizeMac(prefs.mac);
+  if (link.proto === 'aa') {
+    const v = prefs.mode === 'level' ? prefs.level : prefs.tempC;
+    return cmd(async () => { await send(P.AA.mode(prefs.mode === 'level' ? 1 : 2, pin()), 'mode'); return P.AA.value(v, pin()); }, 'set ' + prefs.mode);
+  }
+  if (prefs.mode === 'level') cmd(() => enc(P.V21.setLevel(prefs.level), mac), 'level ' + prefs.level);
+  else { const t = st.unitF ? prefs.tempF : prefs.tempC; cmd(() => enc(P.V21.setTemp(t), mac), 'target ' + t); }
+}
+
+let applyTimer = null, userEditAt = 0;
+function step(d) {
+  if (prefs.mode === 'level') prefs.level = clamp(prefs.level + d, 1, 10);
+  else if (st?.unitF) prefs.tempF = clamp(prefs.tempF + d, 46, 97);
+  else prefs.tempC = clamp(prefs.tempC + d, 8, 36);
+  userEditAt = Date.now();
+  LS.set('prefs', prefs); render();
+  clearTimeout(applyTimer); applyTimer = setTimeout(applySetting, 900); // let taps settle
+}
+function setMode(m) { userEditAt = Date.now(); prefs.mode = m; LS.set('prefs', prefs); render(); clearTimeout(applyTimer); applyTimer = setTimeout(applySetting, 900); }
+
+// ---------- outside temperature (optional) ----------
+function outsideC() { return outside && Date.now() - outside.at < 3 * 3.6e6 ? outside.c : null; }
+async function refreshOutside(ask) {
+  if (!prefs.outsideOn || !navigator.geolocation || !navigator.onLine) return;
+  if (outside && Date.now() - outside.at < 30 * 60e3 && !ask) return;
+  navigator.geolocation.getCurrentPosition(async pos => {
+    // Rounded to about 10 km before it leaves the phone.
+    const lat = pos.coords.latitude.toFixed(1), lon = pos.coords.longitude.toFixed(1);
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m`);
+      const j = await r.json();
+      const c = j?.current?.temperature_2m;
+      if (typeof c === 'number') { outside = { c, at: Date.now() }; LS.set('outside', outside); log(`Outside ${c} C (Open-Meteo)`); render(); }
+    } catch (e) { log('Weather lookup failed: ' + e.message); }
+  }, e => log('Location not available: ' + e.message), { maximumAge: 3.6e6, timeout: 15000 });
+}
+
+// ---------- rendering ----------
+const fmtT = (c, unitF) => (c == null || Number.isNaN(c) ? '--' : `${Math.round(c)}°${unitF ? 'F' : 'C'}`);
+const toUnit = (c, unitF) => (c == null ? null : unitF ? c * 9 / 5 + 32 : c);
+const clamp = (v, a, z) => Math.max(a, Math.min(z, v));
+
+function render() {
+  const connected = link.status === 'on';
+  $('connect').hidden = connected || link.status === 'connecting';
+  $('disconnect').hidden = !link.wantConnected;
+  const s = st;
+  const fresh = s && Date.now() - link.lastStatusAt < 15000;
+  $('cabin').textContent = s ? fmtT(s.cabin, s.unitF) : '--';
+  let line = !s ? (connected ? 'Waiting for the heater' : 'Tap Connect to find the heater')
+    : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtT(s.target, s.unitF)}, gear ${s.level}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
+      : 'Off';
+  if (s && !fresh) line += ' · last seen ' + ago(link.lastStatusAt);
+  $('stateLine').textContent = line;
+
+  const p = $('power');
+  p.dataset.on = s && s.running ? '1' : '0';
+  p.textContent = s && s.running ? 'Off' : 'On';
+  const coLock = !!(s?.fault && /CO/.test(s.fault.title) && !s.running);
+  p.disabled = !connected || !fresh || pending || (link.proto === 'v21' && !link.authed) || coLock;
+  p.setAttribute('aria-label', s && s.running ? 'Turn heater off' : 'Turn heater on');
+
+  // fault
+  const f = s?.fault;
+  $('fault').hidden = !f;
+  if (f) {
+    $('fault').dataset.l = f.level;
+    $('faultTitle').textContent = f.label;
+    $('faultAdvice').textContent = f.advice + (coLock ? ' The app will not restart it after a CO shutdown; clear it at the heater.' : '');
+    $('faultRaw').textContent = `Code ${f.code}, ${f.family} table${s.faultRaw ? `, raw bytes ${s.faultRaw.join(' ')}` : ''}`;
+  }
+
+  // mode + stepper
+  $('modeLevel').setAttribute('aria-pressed', prefs.mode === 'level');
+  $('modeTemp').setAttribute('aria-pressed', prefs.mode === 'temperature');
+  const unitF = s?.unitF ?? true;
+  $('setVal').textContent = prefs.mode === 'level' ? `Level ${prefs.level}` : `${unitF ? prefs.tempF : prefs.tempC}°${unitF ? 'F' : 'C'}`;
+  $('setHint').textContent = s && s.running ? 'Changes are sent a moment after you stop tapping.' : "Changes go to the heater only while it's running. While it's off, this is what it starts with.";
+
+  // fuel
+  const left = F.remaining(fuel), tank = fuel.cfg.tankL;
+  const oc = outsideC();
+  const fc = s ? F.forecast(fuel, s, oc) : null;
+  const h = s ? F.hoursLeft(fuel, s, oc) : null;
+  $('fuelL').textContent = `${left.toFixed(2)} L of ${tank}`;
+  $('fuelH').textContent = h == null ? (s && !s.running ? 'heater off' : '') : `about ${h < 10 ? h.toFixed(1) : Math.round(h)} h at ${fc.basis === 'history' ? 'these conditions' : 'this setting'}`;
+  const pct = clamp(left / tank * 100, 0, 100);
+  $('gaugeBar').style.width = pct + '%';
+  const low = left <= fuel.cfg.lowWarnL;
+  $('gauge').dataset.low = low ? '1' : '0';
+  const notes = [];
+  notes.push(fuel.fills.length ? `Learned burn: ${(fuel.factor * 100).toFixed(0)}% of the table, from ${fuel.fills.filter(x => x.addedL).length} measured fills.` : 'Not calibrated yet. Tap "I filled it" each time you fill, with the litres you poured.');
+  if (fuel.assumedL > 0.01) notes.push(`${fuel.assumedL.toFixed(2)} L of this was assumed while the app wasn't connected.`);
+  if (fc?.basis === 'history') notes.push(`Forecast uses ${fc.hours.toFixed(1)} h of history at similar outside temperature and target.`);
+  $('fuelNote').textContent = notes.join(' ');
+  $('lowfuel').hidden = !low;
+  if (low) {
+    $('lowfuel').textContent = `Fuel low: about ${left.toFixed(2)} L left${h ? `, roughly ${h.toFixed(1)} h` : ''}. Refill before it shuts down with E-08.`;
+    if (!lowAlerted) { lowAlerted = true; LS.set('lowAlerted', true); alertLow(left); }
+  }
+
+  // readings
+  const rd = [];
+  if (s) {
+    rd.push(['Room (heater sensor)', fmtT(s.cabin, s.unitF)]);
+    rd.push(['Heater case', s.caseTemp == null ? '--' : `${s.caseTemp.toFixed(0)}°${s.unitF ? 'F' : 'C'}`]);
+    rd.push(['Supply voltage', `${s.volts.toFixed(1)} V`]);
+    rd.push(['CO', s.coPpm == null ? 'not reported' : `${s.coPpm.toFixed(0)} ppm`]);
+    rd.push(['Outside', oc == null ? (prefs.outsideOn ? 'looking up' : 'off') : fmtT(toUnit(oc, s.unitF), s.unitF)]);
+    rd.push(['Burn now (est.)', `${(F.tableRate(s, fuel.cfg) * fuel.factor).toFixed(2)} L/h`]);
+  }
+  $('readings').innerHTML = rd.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') || '<p class="hint">Nothing yet.</p>';
+
+  const dg = [
+    ['Protocol', link.proto === 'v21' ? 'Sunster V2.1' : link.proto === 'cbff' ? 'Sunster CBFF' : link.proto === 'aa' ? 'AirHeaterBLE' : 'not identified'],
+    ['PIN', link.proto === 'v21' ? (link.authed ? 'accepted' : 'not yet') : 'n/a'],
+    ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
+    ['Last reply', link.lastRx ? ago(link.lastRx) : '--'],
+  ];
+  if (s) dg.push(['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting ?? 'not reported'], ['Pump setting', s.pumpSetting ?? 'not reported'], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
+  $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
+  $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
+}
+
+function updateAge() { if (st) render(); }
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function ago(t) { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${(s / 3600).toFixed(1)} h ago`; }
+
+async function alertLow(left) {
+  try { navigator.vibrate?.([300, 150, 300]); } catch { /* ignore */ }
+  try {
+    if (globalThis.Notification?.permission === 'granted') {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      const body = `About ${left.toFixed(2)} L left. Refill before it shuts down.`;
+      if (reg) reg.showNotification('Heater fuel low', { body, tag: 'fuel' }); else new Notification('Heater fuel low', { body });
+    }
+  } catch { /* ignore */ }
+}
+
+// ---------- settings ----------
+function fillSettings() {
+  $('mac').value = prefs.mac || '';
+  $('pin').value = prefs.pin || 1234;
+  $('tank').value = fuel.cfg.tankL;
+  $('low').value = fuel.cfg.lowWarnL;
+  $('maxRate').value = fuel.cfg.maxRate;
+  $('wake').checked = !!prefs.wake;
+  $('rates').innerHTML = fuel.cfg.rates.map((r, i) => `<div><input id="rate${i}" type="number" step="0.01" min="0" value="${r}" aria-label="Level ${i + 1} litres per hour"><div class="hint" style="text-align:center;margin:2px 0 0">L${i + 1}</div></div>`).join('');
+  if (!$('outsideOn')) {
+    const lbl = document.createElement('label');
+    lbl.className = 'row'; lbl.style.color = 'inherit';
+    lbl.innerHTML = '<input type="checkbox" id="outsideOn" style="width:auto"> Use outside temperature for the forecast (uses phone location, rounded to about 10 km, and Open-Meteo)';
+    $('wake').parentElement.after(lbl);
+    $('outsideOn').addEventListener('change', e => { prefs.outsideOn = e.target.checked; LS.set('prefs', prefs); refreshOutside(true); render(); });
+  }
+  $('outsideOn').checked = !!prefs.outsideOn;
+}
+function saveSettings() {
+  const mac = $('mac').value.trim();
+  if (mac && !P.normalizeMac(mac)) { $('mac').setCustomValidity('That should be 12 hex characters, like DC:32:62:35:28:D3'); $('mac').reportValidity(); return; }
+  $('mac').setCustomValidity('');
+  const macChanged = P.normalizeMac(mac) !== P.normalizeMac(prefs.mac);
+  prefs.mac = P.normalizeMac(mac) || '';
+  prefs.pin = parseInt($('pin').value, 10) || 1234;
+  const num = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v >= 0 ? v : d; };
+  fuel.cfg.tankL = num('tank', fuel.cfg.tankL) || 5;
+  fuel.cfg.lowWarnL = num('low', fuel.cfg.lowWarnL);
+  fuel.cfg.maxRate = num('maxRate', fuel.cfg.maxRate);
+  fuel.cfg.rates = fuel.cfg.rates.map((r, i) => num('rate' + i, r));
+  LS.set('prefs', prefs); F.save(fuel);
+  log('Settings saved');
+  if (macChanged && link.status === 'on') { link.authed = false; link.handshakeAt = 0; send(statusFrame(), 'status'); }
+  render();
+}
+
+let wakeLock = null;
+async function applyWake() {
+  try {
+    if (prefs.wake && document.visibilityState === 'visible' && navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen');
+    else if (!prefs.wake && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { log('Screen lock: ' + e.message); }
+}
+
+// ---------- helpers ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function withTimeout(p, ms, what) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + ' timed out')), ms))]);
+}
+
+// ---------- wiring ----------
+function boot() {
+  if (!navigator.bluetooth) { $('nobt').hidden = false; $('connect').disabled = true; }
+  fillSettings();
+  $('connect').onclick = () => (link.device ? (link.wantConnected = true, open()) : pick());
+  $('disconnect').onclick = close;
+  $('pickAll').onclick = pick;
+  $('power').onclick = powerToggle;
+  $('minus').onclick = () => step(-1);
+  $('plus').onclick = () => step(1);
+  $('modeLevel').onclick = () => setMode('level');
+  $('modeTemp').onclick = () => setMode('temperature');
+  $('saveSettings').onclick = saveSettings;
+  $('resetLearn').onclick = () => { fuel.factor = 1; fuel.model = {}; F.save(fuel); render(); log('Learned burn rate cleared'); };
+  $('wake').onchange = e => { prefs.wake = e.target.checked; LS.set('prefs', prefs); applyWake(); };
+  $('copyLog').onclick = async () => { try { await navigator.clipboard.writeText(logLines.join('\n') + '\n\n' + $('raw').textContent); log('Log copied'); } catch (e) { log('Copy failed: ' + e.message); } };
+  $('notify').onclick = async () => { try { const r = await globalThis.Notification.requestPermission(); log('Alerts: ' + r); $('notify').hidden = r === 'granted'; } catch (e) { log('Alerts not available'); } };
+  if (globalThis.Notification?.permission === 'granted') $('notify').hidden = true;
+  $('filled').onclick = () => { $('added').value = ''; $('toFull').checked = true; $('fillDlg').showModal(); };
+  $('fillForm').addEventListener('submit', e => {
+    if (e.submitter?.value === 'cancel') return;
+    const v = parseFloat($('added').value);
+    const learned = F.refill(fuel, { addedL: Number.isFinite(v) && v > 0 ? v : null, toFull: $('toFull').checked });
+    lowAlerted = false; LS.set('lowAlerted', false);
+    F.save(fuel);
+    log(learned ? `Refill logged; burn factor now ${learned.toFixed(2)}` : 'Refill logged');
+    render();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      applyWake(); refreshOutside(false);
+      if (link.wantConnected && link.status === 'off') { link.retry = 0; open(); }
+    }
+  });
+  setInterval(() => refreshOutside(false), 10 * 60e3);
+  refreshOutside(false);
+
+  // Reconnect to the last heater without the picker, where Chrome allows it.
+  if (navigator.bluetooth?.getDevices) {
+    navigator.bluetooth.getDevices().then(list => {
+      const name = LS.get('deviceName', null);
+      const dev = list.find(d => name && d.name === name) || (list.length === 1 ? list[0] : null);
+      if (dev) { useDevice(dev); link.wantConnected = true; log('Found the last heater, connecting'); open(); }
+    }).catch(() => { /* not supported here */ });
+  }
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  applyWake();
+  render();
+  setInterval(render, 5000);
+}
+boot();
