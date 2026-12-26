@@ -81,7 +81,7 @@ async function open() {
     link.ch = ch; link.wch = wch;
     ch.addEventListener('characteristicvaluechanged', onNotify);
     await ch.startNotifications();
-    link.status = 'on'; link.retry = 0; link.authed = false; link.lastRx = Date.now(); link.lastStatusAt = 0;
+    link.status = 'on'; link.retry = 0; link.authed = false; link.lastRx = Date.now(); link.lastStatusAt = 0; link.everConnected = true;
     log('Connected to ' + (dev.name || 'heater'));
     setPill('busy', 'Waking heater');
     await sleep(300);
@@ -91,14 +91,18 @@ async function open() {
     startPolling();
   } catch (e) {
     log('Connect failed: ' + e.message);
+    link.lastError = e.message;
     link.status = 'off';
-    try { dev.gatt.disconnect(); } catch { /* ignore */ }
+    link.ch = null; link.wch = null;
+    stopPolling();
     scheduleRetry();
+    try { if (dev.gatt.connected) dev.gatt.disconnect(); } catch { /* ignore */ }
   }
   render();
 }
 
 function onDrop() {
+  if (link.status === 'connecting') return; // the connect attempt handles its own failure
   log('Bluetooth link dropped');
   stopPolling();
   F.markDisconnected(fuel); F.save(fuel);
@@ -109,6 +113,14 @@ function onDrop() {
 
 function scheduleRetry() {
   if (!link.wantConnected || !link.device) { setPill('off', 'Not connected'); return; }
+  // After several failed tries, stop and let a tap on Connect pick the heater
+  // fresh. Chrome sometimes can't reopen a remembered device it hasn't just seen.
+  if (link.retry >= 5 && !link.everConnected) {
+    link.wantConnected = false; link.retry = 0;
+    setPill('bad', "Can't reach the heater");
+    $('stateLine').textContent = 'Tap Connect and pick the heater. ' + (link.lastError ? `(${link.lastError})` : '');
+    render(); return;
+  }
   const delays = [1, 2, 4, 8, 15, 30];
   const d = delays[Math.min(link.retry, delays.length - 1)];
   link.retry++;
@@ -501,7 +513,8 @@ function withTimeout(p, ms, what) {
 function boot() {
   if (!navigator.bluetooth) { $('nobt').hidden = false; $('connect').disabled = true; }
   fillSettings();
-  $('connect').onclick = () => (link.device ? (link.wantConnected = true, open()) : pick());
+  // Connect always goes through Chrome's chooser: the most reliable way to reach the heater.
+  $('connect').onclick = () => { link.retry = 0; link.everConnected = false; clearTimeout(link.retryTimer); pick(); };
   $('disconnect').onclick = close;
   $('pickAll').onclick = pick;
   $('power').onclick = powerToggle;
