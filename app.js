@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=16';
-import * as F from './fuel.js?v=16';
+import * as P from './protocol.js?v=17';
+import * as F from './fuel.js?v=17';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -12,7 +12,7 @@ const LS = {
 };
 
 // ---------- state ----------
-const prefs = Object.assign({ mac: '', pin: 1234, mode: 'level', level: 5, tempC: 20, tempF: 68, wake: false, outsideOn: false, unit: 'auto' }, LS.get('prefs', {}));
+const prefs = Object.assign({ mac: '', pin: 1234, mode: 'level', level: 5, tempC: 20, tempF: 68, wake: false, outsideOn: false, unit: 'F' }, LS.get('prefs', {}));
 // Version 1 stored the heater's Celsius target as Fahrenheit. Drop anything it saved.
 if (LS.get('schema', 1) < 3) { prefs.tempC = 20; prefs.tempF = 68; LS.set('prefs', prefs); LS.set('schema', 3); }
 let fuel = F.load();
@@ -30,7 +30,7 @@ let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
-const APP_VERSION = 16;
+const APP_VERSION = 17;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
@@ -470,7 +470,7 @@ function render() {
     ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
     ['Last reply', link.lastRx ? ago(link.lastRx) : '--'],
   ];
-  if (s) dg.push(['Raw temps', `room ${s.cabin}, case ${s.caseTemp}, target ${s.target ?? '-'}; heater display ${s.heaterF ? 'F' : 'C'}`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting == null ? 'not reported' : `${s.tankSetting * 5} L (index ${s.tankSetting})`], ['Pump setting', s.pumpSetting == null ? 'not reported' : (['16', '22', '28', '32'][s.pumpSetting] ? `${['16', '22', '28', '32'][s.pumpSetting]} µl pump` : s.pumpSetting)], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
+  if (s) dg.push(['Temperatures', `room ${fmtC(s.cabin, 1)}, case ${fmtC(s.caseTemp)}, target ${fmtC(s.targetC)}`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting == null ? 'not reported' : `${s.tankSetting * 5} L (index ${s.tankSetting})`], ['Pump setting', s.pumpSetting == null ? 'not reported' : (['16', '22', '28', '32'][s.pumpSetting] ? `${['16', '22', '28', '32'][s.pumpSetting]} µl pump` : s.pumpSetting)], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
   $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
 }
@@ -490,7 +490,8 @@ function renderTrend(s) {
   const vMin = Math.min(11, ...vs), vMax = Math.max(14.5, ...vs);
   const yc = c => H - pad - (H - 2 * pad) * (c - cMin) / (cMax - cMin);
   const yv = v => H - pad - (H - 2 * pad) * (v - vMin) / (vMax - vMin);
-  const path = (f, key) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${f(p[key]).toFixed(1)}`).join('');
+  // Start a new line segment after a gap (app closed or backgrounded) instead of drawing across it.
+  const path = (f, key) => pts.map((p, i) => `${i && p.t - pts[i - 1].t <= 3 * 60e3 ? 'L' : 'M'}${x(p.t).toFixed(1)},${f(p[key]).toFixed(1)}`).join('');
   const hrs = ((t1 - t0) / 3.6e6).toFixed(1);
   svg.innerHTML = `<path d="${path(yc, 'c')}" fill="none" stroke="#ff7a1a" stroke-width="2"/>`
     + `<path d="${path(yv, 'v')}" fill="none" stroke="#4aa3ff" stroke-width="1.5"/>`
