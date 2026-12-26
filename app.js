@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=15';
-import * as F from './fuel.js?v=15';
+import * as P from './protocol.js?v=16';
+import * as F from './fuel.js?v=16';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -30,7 +30,7 @@ let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
-const APP_VERSION = 15;
+const APP_VERSION = 16;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
