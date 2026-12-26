@@ -158,7 +158,9 @@ export function parseSunsterStatus(b) {
   if (detail >= 128) { code = display; family = { 128: 'XMZ', 129: 'TY', 130: 'JW' }[detail] || 'unknown'; }
   if (family === 'JW' && code === 33) code = 0;
   const runMode = b[11];
-  const unitF = (b[17] & 0x0f) === 1;
+  // Temperatures come in Celsius. Byte 17 is the unit the heater's display is
+  // set to; the Sunster app converts for display (its 60.8 F is exactly 16 C).
+  const heaterF = (b[17] & 0x0f) === 1;
   const co = u16(b, 27) / 10;
   const s = {
     protocol: 'Sunster V2.1',
@@ -171,7 +173,8 @@ export function parseSunsterStatus(b) {
     param: b[12],
     gear: b[13],
     level: null, target: null,
-    unitF,
+    heaterF,
+    unitF: false, // unit of cabin and case values below
     cabin: s16(b, 18),
     altitude: u16(b, 21) / (b[2] === 1 ? 1 : 10),
     altFeet: (b[20] & 0x0f) % 2 === 1,
@@ -186,6 +189,8 @@ export function parseSunsterStatus(b) {
   };
   if (runMode === 1 || runMode === 3) s.level = clamp(b[12], 1, 10);
   else if (runMode === 2) { s.target = b[12]; s.level = clamp(b[13], 1, 10); }
+  // Target: the heater accepts 8-36 C or 46-97 F, so the number itself says which.
+  if (s.target != null) { s.targetF = s.target > 40; s.targetC = s.targetF ? (s.target - 32) * 5 / 9 : s.target; }
   else if (runMode === 4) s.level = b[13] >= 1 && b[13] <= 10 ? b[13] : null;
   s.fault = describeFault(family, code);
   return s;
@@ -202,7 +207,7 @@ function parseAA(b, encrypted) {
   const m = b[8];
   s.mode = m === 1 ? 'level' : m === 2 ? 'temperature' : 'off';
   if (encrypted) {
-    s.unitF = aa66 && b[27] === 1;
+    s.unitF = false; s.heaterF = aa66 && b[27] === 1;
     s.target = b[9];
     s.level = clamp(b[10], 1, 10);
     s.volts = (256 * b[11] + b[12]) / 10;
@@ -219,6 +224,7 @@ function parseAA(b, encrypted) {
     s.coPpm = null;
   }
   if (s.mode === 'level') s.target = null;
+  if (s.target != null) { s.targetF = s.target > 40; s.targetC = s.targetF ? (s.target - 32) * 5 / 9 : s.target; }
   s.fault = describeFault(s.faultFamily, s.faultCode);
   return s;
 }

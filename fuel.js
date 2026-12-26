@@ -40,8 +40,8 @@ export function tableRate(st, cfg) {
 
 // Conditions bin for thermostat mode: (target - outside) in 3 C steps.
 export function condBin(status, outsideC) {
-  if (!status || status.mode !== 'temperature' || outsideC == null || status.target == null) return null;
-  const targetC = status.unitF ? (status.target - 32) * 5 / 9 : status.target;
+  if (!status || status.mode !== 'temperature' || outsideC == null || status.targetC == null) return null;
+  const targetC = status.targetC;
   return String(Math.round((targetC - outsideC) / 3));
 }
 

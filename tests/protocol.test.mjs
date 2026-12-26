@@ -23,6 +23,11 @@ test('MAC normalising', () => {
 });
 
 const captured = P.fromHex('feaa00002f00800001000100000000000000130001e40c7f00000000006e010000000000ffff0a020201000094816d');
+test('room temperature is Celsius even when the heater display is set to F', () => {
+  const b = frame({ state: 0, cab: 16 }); b[17] = 1;
+  const s = P.classify(b, null).status;
+  assert.equal(s.cabin, 16); assert.equal(s.heaterF, true);
+});
 test('decodes a captured (decrypted) V2.1 status frame', () => {
   const c = P.classify(captured, null);
   assert.equal(c.kind, 'status');
@@ -78,6 +83,9 @@ test('every XMZ code has advice', () => {
 test('temperature mode gives target and current gear', () => {
   const s = P.classify(frame({ mode: 2, param: 72, gear: 7 }), null).status;
   assert.equal(s.mode, 'temperature'); assert.equal(s.target, 72); assert.equal(s.level, 7);
+  assert.equal(s.targetF, true); assert.ok(Math.abs(s.targetC - 22.22) < 0.01);
+  const c = P.classify(frame({ mode: 2, param: 25, gear: 7 }), null).status;
+  assert.equal(c.targetF, false); assert.equal(c.targetC, 25);
 });
 test('AA55 plain frame and command', () => {
   const b = new Uint8Array(20); b[0] = 0xaa; b[1] = 0x55; b[3] = 1; b[4] = 2; b[8] = 1; b[9] = 4; b[11] = 125; b[15] = 18;

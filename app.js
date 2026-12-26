@@ -12,7 +12,7 @@ const LS = {
 };
 
 // ---------- state ----------
-const prefs = Object.assign({ mac: '', pin: 1234, mode: 'level', level: 5, tempC: 22, tempF: 72, wake: false, outsideOn: false }, LS.get('prefs', {}));
+const prefs = Object.assign({ mac: '', pin: 1234, mode: 'level', level: 5, tempC: 22, tempF: 72, wake: false, outsideOn: false, unit: 'auto' }, LS.get('prefs', {}));
 let fuel = F.load();
 const link = {
   device: null, ch: null, wch: null, status: 'off', // off | connecting | on | locked
@@ -24,6 +24,8 @@ const link = {
 let st = null; // last decoded status
 let outside = LS.get('outside', null); // {c, at}
 let lowAlerted = LS.get('lowAlerted', false);
+// Home-screen shortcuts open the app with ?action=refill or ?action=off.
+let pendingAction = new URLSearchParams(location.search || '').get('action');
 
 // ---------- log ----------
 const logLines = [];
@@ -230,11 +232,16 @@ function onStatus(s) {
   // Track the heater's own mode as "what to start with", unless you just changed it here.
   if (Date.now() - userEditAt < 8000) { /* keep your pending change */ }
   else if (s.mode === 'level' && s.level) { prefs.mode = 'level'; prefs.level = s.level; }
-  if (s.mode === 'temperature' && s.target) { prefs.mode = 'temperature'; if (s.unitF) prefs.tempF = s.target; else prefs.tempC = s.target; }
+  if (s.mode === 'temperature' && s.targetC != null) { prefs.mode = 'temperature'; prefs.tempC = Math.round(s.targetC); prefs.tempF = Math.round(s.targetC * 9 / 5 + 32); }
   LS.set('prefs', prefs);
   F.observe(fuel, s, Date.now(), outsideC());
   F.save(fuel);
   if (first) log(`First status: ${s.protocol}, ${s.running ? 'running' : 'off'}, ${s.volts} V`);
+  const ready = !(link.proto === 'v21' && !link.authed);
+  if (pendingAction === 'off' && ready) {
+    pendingAction = null;
+    if (s.running) { log('Shortcut: turning heater off'); powerToggle(); } else log('Shortcut: heater already off');
+  }
   render();
 }
 
@@ -254,7 +261,7 @@ async function cmd(fn, label) {
 }
 
 function startParams() {
-  if (prefs.mode === 'temperature') return [2, st?.unitF ? prefs.tempF : prefs.tempC];
+  if (prefs.mode === 'temperature') return [2, targetForHeater()];
   return [1, prefs.level];
 }
 function runParams() {
@@ -280,14 +287,14 @@ function applySetting() {
     return cmd(async () => { await send(P.AA.mode(prefs.mode === 'level' ? 1 : 2, pin()), 'mode'); return P.AA.value(v, pin()); }, 'set ' + prefs.mode);
   }
   if (prefs.mode === 'level') cmd(() => enc(P.V21.setLevel(prefs.level), mac), 'level ' + prefs.level);
-  else { const t = st.unitF ? prefs.tempF : prefs.tempC; cmd(() => enc(P.V21.setTemp(t), mac), 'target ' + t); }
+  else { const t = targetForHeater(); cmd(() => enc(P.V21.setTemp(t), mac), 'target ' + t); }
 }
 
 let applyTimer = null, userEditAt = 0;
 function step(d) {
   if (prefs.mode === 'level') prefs.level = clamp(prefs.level + d, 1, 10);
-  else if (st?.unitF) prefs.tempF = clamp(prefs.tempF + d, 46, 97);
-  else prefs.tempC = clamp(prefs.tempC + d, 8, 36);
+  else if (dispF()) { prefs.tempF = clamp(prefs.tempF + d, 46, 97); prefs.tempC = Math.round((prefs.tempF - 32) * 5 / 9); }
+  else { prefs.tempC = clamp(prefs.tempC + d, 8, 36); prefs.tempF = Math.round(prefs.tempC * 9 / 5 + 32); }
   userEditAt = Date.now();
   LS.set('prefs', prefs); render();
   clearTimeout(applyTimer); applyTimer = setTimeout(applySetting, 900); // let taps settle
@@ -312,8 +319,13 @@ async function refreshOutside(ask) {
 }
 
 // ---------- rendering ----------
-const fmtT = (c, unitF) => (c == null || Number.isNaN(c) ? '--' : `${Math.round(c)}°${unitF ? 'F' : 'C'}`);
-const toUnit = (c, unitF) => (c == null ? null : unitF ? c * 9 / 5 + 32 : c);
+// Display unit: your choice in Settings, or the heater's own display setting.
+const dispF = () => (prefs.unit === 'F' ? true : prefs.unit === 'C' ? false : st?.heaterF ?? true);
+// The unit the heater's target is kept in: the last reported target says it,
+// otherwise its display setting.
+const heaterTargetF = () => (st?.targetF != null ? st.targetF : !!st?.heaterF);
+const targetForHeater = () => (heaterTargetF() ? clamp(prefs.tempF, 46, 97) : clamp(prefs.tempC, 8, 36));
+const fmtC = (c, dec = 0) => (c == null || Number.isNaN(c) ? '--' : `${(dispF() ? c * 9 / 5 + 32 : c).toFixed(dec)}°${dispF() ? 'F' : 'C'}`);
 const clamp = (v, a, z) => Math.max(a, Math.min(z, v));
 
 function render() {
@@ -322,9 +334,9 @@ function render() {
   $('disconnect').hidden = !link.wantConnected;
   const s = st;
   const fresh = s && Date.now() - link.lastStatusAt < 15000;
-  $('cabin').textContent = s ? fmtT(s.cabin, s.unitF) : '--';
+  $('cabin').textContent = s ? fmtC(s.cabin) : '--';
   let line = !s ? (connected ? 'Waiting for the heater' : 'Tap Connect to find the heater')
-    : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtT(s.target, s.unitF)}, gear ${s.level}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
+    : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtC(s.targetC)}, gear ${s.level}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
       : 'Off';
   if (s && !fresh) line += ' · last seen ' + ago(link.lastStatusAt);
   $('stateLine').textContent = line;
@@ -349,7 +361,7 @@ function render() {
   // mode + stepper
   $('modeLevel').setAttribute('aria-pressed', prefs.mode === 'level');
   $('modeTemp').setAttribute('aria-pressed', prefs.mode === 'temperature');
-  const unitF = s?.unitF ?? true;
+  const unitF = dispF();
   $('setVal').textContent = prefs.mode === 'level' ? `Level ${prefs.level}` : `${unitF ? prefs.tempF : prefs.tempC}°${unitF ? 'F' : 'C'}`;
   $('setHint').textContent = s && s.running ? 'Changes are sent a moment after you stop tapping.' : "Changes go to the heater only while it's running. While it's off, this is what it starts with.";
 
@@ -378,11 +390,11 @@ function render() {
   // readings
   const rd = [];
   if (s) {
-    rd.push(['Room (heater sensor)', fmtT(s.cabin, s.unitF)]);
-    rd.push(['Heater case', s.caseTemp == null ? '--' : `${s.caseTemp.toFixed(0)}°${s.unitF ? 'F' : 'C'}`]);
+    rd.push(['Room (heater sensor)', fmtC(s.cabin, 1)]);
+    rd.push(['Heater case', fmtC(s.caseTemp)]);
     rd.push(['Supply voltage', `${s.volts.toFixed(1)} V`]);
     rd.push(['CO', s.coPpm == null ? 'not reported' : `${s.coPpm.toFixed(0)} ppm`]);
-    rd.push(['Outside', oc == null ? (prefs.outsideOn ? 'looking up' : 'off') : fmtT(toUnit(oc, s.unitF), s.unitF)]);
+    rd.push(['Outside', oc == null ? (prefs.outsideOn ? 'looking up' : 'off') : fmtC(oc)]);
     rd.push(['Burn now (est.)', `${(F.tableRate(s, fuel.cfg) * fuel.factor).toFixed(2)} L/h`]);
   }
   $('readings').innerHTML = rd.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') || '<p class="hint">Nothing yet.</p>';
@@ -393,7 +405,7 @@ function render() {
     ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
     ['Last reply', link.lastRx ? ago(link.lastRx) : '--'],
   ];
-  if (s) dg.push(['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting ?? 'not reported'], ['Pump setting', s.pumpSetting ?? 'not reported'], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
+  if (s) dg.push(['Raw temps', `room ${s.cabin}, case ${s.caseTemp}, target ${s.target ?? '-'}; heater display ${s.heaterF ? 'F' : 'C'}`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting ?? 'not reported'], ['Pump setting', s.pumpSetting ?? 'not reported'], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
   $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
 }
@@ -421,6 +433,7 @@ function fillSettings() {
   $('low').value = fuel.cfg.lowWarnL;
   $('maxRate').value = fuel.cfg.maxRate;
   $('wake').checked = !!prefs.wake;
+  $('unit').value = prefs.unit || 'auto';
   $('rates').innerHTML = fuel.cfg.rates.map((r, i) => `<div><input id="rate${i}" type="number" step="0.01" min="0" value="${r}" aria-label="Level ${i + 1} litres per hour"><div class="hint" style="text-align:center;margin:2px 0 0">L${i + 1}</div></div>`).join('');
   if (!$('outsideOn')) {
     const lbl = document.createElement('label');
@@ -438,6 +451,7 @@ function saveSettings() {
   const macChanged = P.normalizeMac(mac) !== P.normalizeMac(prefs.mac);
   prefs.mac = P.normalizeMac(mac) || '';
   prefs.pin = parseInt($('pin').value, 10) || 1234;
+  prefs.unit = ['auto', 'C', 'F'].includes($('unit').value) ? $('unit').value : 'auto';
   const num = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) && v >= 0 ? v : d; };
   fuel.cfg.tankL = num('tank', fuel.cfg.tankL) || 5;
   fuel.cfg.lowWarnL = num('low', fuel.cfg.lowWarnL);
@@ -510,6 +524,9 @@ function boot() {
     }).catch(() => { /* not supported here */ });
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (pendingAction) { try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ } }
+  if (pendingAction === 'refill') { pendingAction = null; $('added').value = ''; $('toFull').checked = true; $('fillDlg').showModal(); }
+  if (pendingAction === 'off') $('stateLine').textContent = 'Connecting to turn the heater off';
   applyWake();
   render();
   setInterval(render, 5000);

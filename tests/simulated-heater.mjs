@@ -13,7 +13,7 @@ const store = {};
 globalThis.localStorage = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
 globalThis.document = { getElementById: el, createElement: () => el('created' + Math.random()), addEventListener() {}, visibilityState: 'visible' };
 // app checks $('outsideOn') existence; make it exist after createElement trick: el() always returns; fine.
-globalThis.location = { protocol: 'http:' };
+globalThis.location = { protocol: 'http:', search: '', pathname: '/' };
 
 // ---- simulated heater ----
 const heater = { authed: false, running: false, mode: 1, param: 5, gear: 5, fault: 0, cabin: 15, writes: [] };
@@ -62,7 +62,7 @@ check('asks for MAC when locked', el('needMac').hidden === false, el('pillText')
 el('mac').value = 'dc:32:62:35:28:d3'; el('pin').value = '1234'; el('tank').value = '5'; el('low').value = '1'; el('maxRate').value = '0.5';
 el('saveSettings').onclick(); await sleep(7000);
 check('connected and authed', el('pillText').textContent === 'Connected', el('pillText').textContent);
-check('shows cabin temp in F', el('cabin').textContent === '15°F', el('cabin').textContent);
+check('shows 15 C room as 59°F when the heater display is in F', el('cabin').textContent === '59°F', el('cabin').textContent);
 check('power button enabled', el('power').disabled === false, JSON.stringify({pill: el('pillText').textContent, diag: el('diag').innerHTML.slice(0,300), state: el('stateLine').textContent}));
 // 3. Power on.
 el('power').onclick(); await sleep(4000);

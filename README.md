@@ -17,6 +17,11 @@ and estimates fuel left.
 - **Live readings.** Room temperature (the heater's sensor, or the A2422 remote if paired),
   case temperature, supply voltage, CO ppm if reported, current gear, firmware.
 - **Fuel estimate** with low-fuel warning, refill logging and learning (below).
+- **Temperatures.** The heater sends room and case temperature in Celsius whatever its display
+  is set to (the Sunster app's 60.8 °F is exactly 16 °C). The app converts, following the heater's
+  display unit unless you pick °C or °F in Settings. The target is sent in the unit the heater keeps it in.
+- **Home-screen shortcuts.** Long-press the icon: "Log a refill" and "Turn heater off".
+  Chrome on Android has no home-screen widgets for web apps; that would take a native Android app.
 - **Diagnostics.** Detected protocol, raw decrypted frames and a log with a Copy button.
 
 ## Safety
