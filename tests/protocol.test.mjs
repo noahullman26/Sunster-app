@@ -142,21 +142,18 @@ test("Noah's real AA66 encrypted frame decodes sanely", () => {
   assert.equal(s.level, null); assert.equal(s.cabin, 22); assert.equal(s.heaterF, true); assert.equal(s.volts, 13.3);
   assert.equal(s.fault, null); assert.equal(s.tankSetting, 1); assert.equal(s.pumpSetting, 1);
 });
-test("real frame: run phase, heater clock, timer, auto start/stop", () => {
+test("real frame: run phase, auto start/stop", () => {
   const raw = P.fromHex('da 07 72 72 77 6c 71 8c 72 2c 72 73 f2 6f e8 64 53 61 72 71 e3 6e 38 64 70 61 73 72 76 6e 73 64 70 bd 73 73 13 6f 72 64 70 61 73 73 77 6f 72 64');
   const s = P.classify(raw, null).status;
   assert.equal(s.phase, 'Running');
-  assert.equal(s.clockMin, 660); // 11:00, matches when the frame was captured (11:02)
-  assert.deepEqual(s.timer, { start: 330, dur: 0, on: false });
+  assert.equal(s.unk19_25.length, 7);
   assert.equal(s.autoStartStop, false);
 });
 test('auto start/stop command (AirHeaterBLE cmd 18)', () => {
   assert.equal(P.hex(P.AA.autoStartStop(true, 1234)), 'aa 55 0c 22 12 01 00 41');
   assert.equal(P.hex(P.AA.autoStartStop(false, 1234)), 'aa 55 0c 22 12 00 00 40');
 });
-test('set clock command (AirHeaterBLE cmd 10, minutes since midnight)', () => {
-  assert.equal(P.hex(P.AA.setClock(11 * 60 + 42, 1234)), 'aa 55 0c 22 0a be 02 ' + ((12 + 34 + 10 + 0xbe + 2) & 255).toString(16));
-});
+test('no set-clock command is exposed', () => { assert.equal(P.AA.setClock, undefined); });
 test('fuel: no burn while cooling down or waiting in auto mode', () => {
   const cfg = F.DEFAULTS;
   assert.equal(F.tableRate({ running: true, mode: 'temperature', phase: 'Cooling down', level: null }, cfg), 0);

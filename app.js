@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=14';
-import * as F from './fuel.js?v=14';
+import * as P from './protocol.js?v=15';
+import * as F from './fuel.js?v=15';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -30,7 +30,7 @@ let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
-const APP_VERSION = 14;
+const APP_VERSION = 15;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
@@ -448,8 +448,6 @@ function render() {
   const rueOk = !!s && link.proto === 'aa' && s.autoStartStop != null;
   $('rue').hidden = !rueOk || !prefs.control;
   $('rue').disabled = !controlOk() || pending;
-  $('setClock').hidden = !(s && link.proto === 'aa' && prefs.control);
-  $('setClock').disabled = !controlOk() || pending;
   if (rueOk) $('rue').textContent = s.autoStartStop ? 'Turn auto start/stop off' : 'Turn auto start/stop on';
 
   // readings
@@ -466,6 +464,7 @@ function render() {
 
   const dg = [
     ['App version', String(APP_VERSION)],
+    ...(s && s.unk19_25 ? [['Bytes 19-25 (unidentified)', s.unk19_25.join(' ')]] : []),
     ['Protocol', link.proto === 'v21' ? 'Sunster V2.1' : link.proto === 'cbff' ? 'Sunster CBFF' : link.proto === 'aa' ? 'AirHeaterBLE' : 'not identified'],
     ['PIN', link.proto === 'v21' ? (link.authed ? 'accepted' : 'not yet') : 'n/a'],
     ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
@@ -510,14 +509,10 @@ function renderClock(s) {
   const el = $('clock'); if (!el) return;
   const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const rows = [];
-  if (!s) rows.push(['Heater clock', '--']);
+  // Bytes 19-25 were guessed to be the heater clock and timer. Dec 26 the panel clock
+  // was right while byte 19-20 sat still, so those fields are unidentified: not shown.
+  if (!s) rows.push(['Run phase', '--']);
   else {
-    if (s.clockMin != null) {
-      const d = new Date(), phoneMin = d.getHours() * 60 + d.getMinutes();
-      const off = Math.abs(((s.clockMin - phoneMin + 720 + 1440) % 1440) - 720);
-      rows.push(['Heater clock', hm(s.clockMin) + (off > 5 ? ` (phone says ${hm(phoneMin)})` : '')]);
-    } else rows.push(['Heater clock', 'not reported']);
-    rows.push(['Timer', !s.timer ? 'not reported' : s.timer.on ? `on: starts ${hm(s.timer.start)}, ${s.timer.dur === 65535 ? 'runs until stopped' : s.timer.dur + ' min'}` : 'off']);
     let auto = s.autoStartStop == null ? 'not reported' : s.autoStartStop ? 'on' : 'off';
     if (s.autoStartStop) {
       const w = autoSwing();
@@ -531,11 +526,6 @@ function renderClock(s) {
   el.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
 }
 
-function setClockFromPhone() {
-  if (!controlOk() || link.proto !== 'aa') return;
-  const d = new Date(), m = d.getHours() * 60 + d.getMinutes();
-  cmd(() => P.AA.setClock(m, pin()), `heater clock ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`);
-}
 
 // Learn the real auto start/stop swing: note the room temperature (relative to
 // the target) each time auto mode stops or restarts the heater.
@@ -641,7 +631,6 @@ function boot() {
   $('pickAll').onclick = pick;
   $('power').onclick = powerToggle;
   $('rue').onclick = toggleRue;
-  $('setClock').onclick = setClockFromPhone;
   $('minus').onclick = () => step(-1);
   $('plus').onclick = () => step(1);
   $('modeLevel').onclick = () => setMode('level');

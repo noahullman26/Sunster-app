@@ -90,7 +90,6 @@ export const AA = {
   power: (on, pin) => buildAA55(3, on ? 1 : 0, pin),
   mode: (m, pin) => buildAA55(2, m, pin), // 1 level, 2 temperature
   value: (v, pin) => buildAA55(4, v, pin), // level or target temperature
-  setClock: (minutes, pin) => buildAA55(10, minutes, pin), // 60 * hour + minute
   autoStartStop: (on, pin) => buildAA55(18, on ? 1 : 0, pin), // the panel's RUE mode; state in byte 31
 };
 
@@ -243,8 +242,9 @@ function parseAA(b, encrypted) {
     s.pumpSetting = aa66 && ![20, 21, 255].includes(b[29]) ? b[29] : null; // 0 16, 1 22, 2 28, 3 32 microlitre pump
     s.rawMode = m; s.param = b[9];
     // Heater clock and its single timer slot (bytes 19-25); auto start/stop (31).
-    s.clockMin = ((b[19] << 8) | b[20]) < 1440 ? (b[19] << 8) | b[20] : null;
-    if (b[25] === 0 || b[25] === 1) s.timer = { start: (b[21] << 8) | b[22], dur: (b[23] << 8) | b[24], on: b[25] === 1 };
+    // Bytes 19-25: once guessed as heater clock + timer. Disproved Dec 26 (panel clock
+    // ran while 19-20 stayed put). Kept raw for diagnostics only.
+    s.unk19_25 = Array.from(b.slice(19, 26));
     if (aa66 && (b[31] === 0 || b[31] === 1)) s.autoStartStop = b[31] === 1;
     s.altitude = ((b[6] << 8) | b[7]) / 10;
   } else {
