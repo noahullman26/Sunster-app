@@ -133,3 +133,12 @@ test('fuel: thermostat history drives the forecast', () => {
   assert.ok(Math.abs(f.rate - s.cfg.rates[7]) < 1e-6, f.rate);
   assert.equal(F.forecast(s, now, null).basis, 'current');
 });
+test("Noah's real AA66 encrypted frame decodes sanely", () => {
+  const raw = P.fromHex('da 07 72 72 77 6c 71 8c 72 2c 72 73 f2 6f e8 64 53 61 72 71 e3 6e 38 64 70 61 73 72 76 6e 73 64 70 bd 73 73 13 6f 72 64 70 61 73 73 77 6f 72 64');
+  const s = P.classify(raw, null).status;
+  assert.equal(s.protocol, 'AA66 encrypted');
+  assert.equal(s.running, true); assert.equal(s.mode, 'temperature');
+  assert.equal(s.target, 77); assert.equal(s.targetF, true); assert.equal(s.targetC, 25);
+  assert.equal(s.cabin, 22); assert.equal(s.heaterF, true); assert.equal(s.volts, 13.3);
+  assert.equal(s.fault, null); assert.equal(s.tankSetting, 1); assert.equal(s.pumpSetting, 1);
+});

@@ -69,6 +69,7 @@ async function open() {
   try {
     // A heater remembered from a previous visit must be heard advertising
     // before Chrome will connect ("no longer in range" otherwise).
+    if (link.remembered && !dev.watchAdvertisements) throw new Error('Chrome needs a tap on Connect to reach the heater');
     if (link.remembered && dev.watchAdvertisements && !dev.gatt.connected) {
       setPill('busy', 'Listening for the heater');
       await withTimeout(new Promise((res, rej) => {
@@ -125,7 +126,8 @@ function scheduleRetry() {
   if (!link.wantConnected || !link.device) { setPill('off', 'Not connected'); return; }
   // After several failed tries, stop and let a tap on Connect pick the heater
   // fresh. Chrome sometimes can't reopen a remembered device it hasn't just seen.
-  if (link.retry >= 5 && !link.everConnected) {
+  if ((link.remembered && !link.everConnected) || (link.retry >= 5 && !link.everConnected)) {
+    link.remembered = false;
     link.wantConnected = false; link.retry = 0;
     setPill('bad', "Can't reach the heater");
     $('stateLine').textContent = 'Tap Connect and pick the heater. ' + (link.lastError ? `(${link.lastError})` : '');
@@ -446,7 +448,7 @@ function render() {
     ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
     ['Last reply', link.lastRx ? ago(link.lastRx) : '--'],
   ];
-  if (s) dg.push(['Raw temps', `room ${s.cabin}, case ${s.caseTemp}, target ${s.target ?? '-'}; heater display ${s.heaterF ? 'F' : 'C'}`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting ?? 'not reported'], ['Pump setting', s.pumpSetting ?? 'not reported'], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
+  if (s) dg.push(['Raw temps', `room ${s.cabin}, case ${s.caseTemp}, target ${s.target ?? '-'}; heater display ${s.heaterF ? 'F' : 'C'}`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting == null ? 'not reported' : `${s.tankSetting * 5} L (index ${s.tankSetting})`], ['Pump setting', s.pumpSetting == null ? 'not reported' : (['16', '22', '28', '32'][s.pumpSetting] ? `${['16', '22', '28', '32'][s.pumpSetting]} µl pump` : s.pumpSetting)], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
   $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
 }
@@ -568,10 +570,10 @@ function boot() {
       const id = LS.get('deviceId', null), name = LS.get('deviceName', null);
       const dev = list.find(d => id && d.id === id) || list.find(d => name && d.name === name) || (list.length === 1 ? list[0] : null);
       if (dev) { useDevice(dev); link.remembered = true; link.wantConnected = true; log('Found the last heater, connecting'); open(); }
-      else hint('Tap Connect once and pick the heater. After that it connects by itself when you open the app.');
+      else hint('Tap Connect and pick the heater.');
     }).catch(() => hint(''));
   } else if (navigator.bluetooth) {
-    hint('Chrome needs one tap to reconnect after the app reopens. To skip it, see "Connect automatically" in Settings.');
+    hint('Tap Connect and pick the heater. Chrome asks each time the app opens.');
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (pendingAction) { try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ } }

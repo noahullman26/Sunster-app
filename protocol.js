@@ -204,6 +204,12 @@ function parseAA(b, encrypted) {
   const s = { protocol: (aa66 ? 'AA66' : 'AA55') + (encrypted ? ' encrypted' : ''), runState: b[3], running: b[3] === 1, runStep: b[5] };
   s.faultCode = encrypted && aa66 ? b[35] : b[4];
   s.faultFamily = aa66 ? 'XMZ' : 'AA55';
+  if (encrypted && aa66) {
+    const raw = b[35];
+    s.faultCode = raw & 0x3f; s.faultFamily = ['XMZ', 'JW', 'unknown', 'unknown'][raw >> 6];
+    if (b.length > 44 && b[44] === 6) { s.faultFamily = 'TWX'; s.faultCode = raw; }
+    s.faultRaw = [raw];
+  }
   const m = b[8];
   s.mode = m === 1 ? 'level' : m === 2 ? 'temperature' : 'off';
   if (encrypted) {
@@ -214,7 +220,9 @@ function parseAA(b, encrypted) {
     s.caseTemp = (256 * b[13] + b[14]) << 16 >> 16;
     s.cabin = ((256 * b[32] + b[33]) << 16 >> 16) / 10;
     s.coPpm = b.length > 39 && b[37] === 1 ? (b[38] << 8) | b[39] : null;
-    s.tankSetting = aa66 ? b[28] : null;
+    s.tankSetting = aa66 && b[28] !== 255 ? b[28] : null; // index: 1 = 5 L, 2 = 10 L ...
+    s.pumpSetting = aa66 && ![20, 21, 255].includes(b[29]) ? b[29] : null; // 0 16, 1 22, 2 28, 3 32 microlitre pump
+    s.rawMode = m; s.param = b[9];
   } else {
     s.unitF = false;
     if (m === 1) s.level = b[9]; else { s.target = m === 2 ? b[9] : null; s.level = b[10] + 1; }
