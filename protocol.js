@@ -238,6 +238,11 @@ function parseAA(b, encrypted) {
     s.tankSetting = aa66 && b[28] !== 255 ? b[28] : null; // index: 1 = 5 L, 2 = 10 L ...
     s.pumpSetting = aa66 && ![20, 21, 255].includes(b[29]) ? b[29] : null; // 0 16, 1 22, 2 28, 3 32 microlitre pump
     s.rawMode = m; s.param = b[9];
+    // Heater clock and its single timer slot (bytes 19-25); auto start/stop (31).
+    s.clockMin = ((b[19] << 8) | b[20]) < 1440 ? (b[19] << 8) | b[20] : null;
+    if (b[25] === 0 || b[25] === 1) s.timer = { start: (b[21] << 8) | b[22], dur: (b[23] << 8) | b[24], on: b[25] === 1 };
+    if (aa66 && (b[31] === 0 || b[31] === 1)) s.autoStartStop = b[31] === 1;
+    s.altitude = ((b[6] << 8) | b[7]) / 10;
   } else {
     s.unitF = false;
     if (m === 1) s.level = b[9]; else { s.target = m === 2 ? b[9] : null; s.level = b[10] + 1; }
@@ -247,10 +252,14 @@ function parseAA(b, encrypted) {
     s.coPpm = null;
   }
   if (s.mode === 'level') s.target = null;
+  s.phase = AA_PHASES[s.runStep] || null;
   if (s.target != null) { s.targetF = s.target > 40; s.targetC = s.targetF ? (s.target - 32) * 5 / 9 : s.target; }
   s.fault = describeFault(s.faultFamily, s.faultCode);
   return s;
 }
+
+// AirHeaterBLE running step (byte 5).
+export const AA_PHASES = { 0: 'Standby', 1: 'Self-test', 2: 'Igniting', 3: 'Running', 4: 'Cooling down', 6: 'Fan only' };
 
 // Classify one complete notification. Returns {kind, ...}.
 //   kind: 'status' | 'locked' | 'handshake' | 'ack' | 'unknown'

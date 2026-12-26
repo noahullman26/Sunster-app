@@ -24,6 +24,7 @@ const link = {
   queue: Promise.resolve(), probeFlip: false,
 };
 let st = null; // last decoded status
+let trend = LS.get('trend', []); // [{t, c: case C, v: volts, r: running}] last 6 h, one point per 30 s
 let outside = LS.get('outside', null); // {c, at}
 let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
@@ -258,6 +259,12 @@ function onStatus(s) {
   // Remember what the heater itself last ran with (used for power on).
   if (s.running && s.rawMode >= 1 && s.rawMode <= 4 && s.param) LS.set('lastRun', { mode: s.rawMode, param: s.param });
   if (s.mode === 'temperature' && s.target) LS.set('lastTarget', s.target);
+  const now = Date.now();
+  if (!trend.length || now - trend[trend.length - 1].t >= 30000) {
+    trend.push({ t: now, c: s.caseTemp, v: s.volts, r: s.running ? 1 : 0, p: s.runStep });
+    trend = trend.filter(x => now - x.t < 6 * 3.6e6);
+    LS.set('trend', trend);
+  }
   F.observe(fuel, s, Date.now(), outsideC());
   F.save(fuel);
   if (first) log(`First status: ${s.protocol}, ${s.running ? 'running' : 'off'}, ${s.volts} V`);
@@ -371,6 +378,7 @@ function render() {
   let line = !s ? (connected ? 'Waiting for the heater' : 'Tap Connect to find the heater')
     : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtC(s.targetC)}, gear ${s.level}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
       : 'Off';
+  if (s && s.phase && s.phase !== 'Running' && s.phase !== 'Standby') line = `${s.phase} · ` + line;
   if (s && !fresh) line += ' · last seen ' + ago(link.lastStatusAt);
   $('stateLine').textContent = line;
 
@@ -430,6 +438,9 @@ function render() {
     if (!lowAlerted) { lowAlerted = true; LS.set('lowAlerted', true); alertLow(left); }
   }
 
+  renderTrend(s);
+  renderClock(s);
+
   // readings
   const rd = [];
   if (s) {
@@ -451,6 +462,54 @@ function render() {
   if (s) dg.push(['Raw temps', `room ${s.cabin}, case ${s.caseTemp}, target ${s.target ?? '-'}; heater display ${s.heaterF ? 'F' : 'C'}`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting', s.tankSetting == null ? 'not reported' : `${s.tankSetting * 5} L (index ${s.tankSetting})`], ['Pump setting', s.pumpSetting == null ? 'not reported' : (['16', '22', '28', '32'][s.pumpSetting] ? `${['16', '22', '28', '32'][s.pumpSetting]} µl pump` : s.pumpSetting)], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
   $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
+}
+
+// Case temperature + voltage chart, and an early flameout hint: the case cooling
+// fast while the heater says it is running usually means the flame has gone or
+// is going out (before E-08 shows). This is a rule of thumb, not Sunster's.
+function renderTrend(s) {
+  const svg = $('trend'); if (!svg) return;
+  const pts = trend.filter(x => x.c != null);
+  const W = 320, H = 140, pad = 4;
+  if (pts.length < 2) { svg.innerHTML = '<text x="10" y="70" fill="currentColor" opacity=".6" font-size="12">Not enough readings yet</text>'; $('flameWarn').hidden = true; return; }
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1;
+  const x = t => pad + (W - 2 * pad) * (t - t0) / Math.max(1, t1 - t0);
+  const cs = pts.map(p => p.c), vs = pts.map(p => p.v);
+  const cMin = Math.min(0, ...cs), cMax = Math.max(50, ...cs);
+  const vMin = Math.min(11, ...vs), vMax = Math.max(14.5, ...vs);
+  const yc = c => H - pad - (H - 2 * pad) * (c - cMin) / (cMax - cMin);
+  const yv = v => H - pad - (H - 2 * pad) * (v - vMin) / (vMax - vMin);
+  const path = (f, key) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${f(p[key]).toFixed(1)}`).join('');
+  const hrs = ((t1 - t0) / 3.6e6).toFixed(1);
+  svg.innerHTML = `<path d="${path(yc, 'c')}" fill="none" stroke="#ff7a1a" stroke-width="2"/>`
+    + `<path d="${path(yv, 'v')}" fill="none" stroke="#4aa3ff" stroke-width="1.5"/>`
+    + `<text x="6" y="14" fill="#ff7a1a" font-size="11">case ${esc(fmtC(cs[cs.length - 1]))} (max ${esc(fmtC(Math.max(...cs)))})</text>`
+    + `<text x="${W - 6}" y="14" fill="#4aa3ff" font-size="11" text-anchor="end">${vs[vs.length - 1].toFixed(1)} V (low ${Math.min(...vs).toFixed(1)})</text>`
+    + `<text x="${W - 6}" y="${H - 6}" fill="currentColor" opacity=".6" font-size="10" text-anchor="end">last ${hrs} h</text>`;
+  // Flameout hint: running for the whole last 10 min, case down 30%+ from its peak and below 80 C.
+  const recent = pts.filter(p => t1 - p.t <= 10 * 60e3);
+  const warn = s && s.running && s.phase === 'Running' && recent.length >= 6 && recent.every(p => p.r)
+    && (() => { const peak = Math.max(...recent.map(p => p.c)); const now = recent[recent.length - 1].c; return peak > 60 && now < 80 && now < peak * 0.7; })();
+  $('flameWarn').hidden = !warn;
+  if (warn) $('flameWarn').textContent = 'The case is cooling fast while the heater says it is running. The flame may be going out: check fuel and the fuel line before it stops with E-08.';
+}
+
+function renderClock(s) {
+  const el = $('clock'); if (!el) return;
+  const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const rows = [];
+  if (!s) rows.push(['Heater clock', '--']);
+  else {
+    if (s.clockMin != null) {
+      const d = new Date(), phoneMin = d.getHours() * 60 + d.getMinutes();
+      const off = Math.abs(((s.clockMin - phoneMin + 720 + 1440) % 1440) - 720);
+      rows.push(['Heater clock', hm(s.clockMin) + (off > 5 ? ` (phone says ${hm(phoneMin)})` : '')]);
+    } else rows.push(['Heater clock', 'not reported']);
+    rows.push(['Timer', !s.timer ? 'not reported' : s.timer.on ? `on: starts ${hm(s.timer.start)}, ${s.timer.dur === 65535 ? 'runs until stopped' : s.timer.dur + ' min'}` : 'off']);
+    rows.push(['Auto start/stop', s.autoStartStop == null ? 'not reported' : s.autoStartStop ? 'on' : 'off']);
+    rows.push(['Run phase', s.phase || (s.runStep != null ? `step ${s.runStep}` : '--')]);
+  }
+  el.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
 }
 
 function updateAge() { if (st) render(); }
