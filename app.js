@@ -45,7 +45,7 @@ async function pick() {
   if (!navigator.bluetooth) return;
   try {
     const dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: P.SERVICE_UUIDS });
-    useDevice(dev);
+    useDevice(dev); link.remembered = false;
     LS.set('deviceName', dev.name || ''); LS.set('deviceId', dev.id || '');
     const m = P.normalizeMac((dev.name || '').match(/[0-9a-f]{2}([:-]?[0-9a-f]{2}){5}/i)?.[0]);
     if (m && !prefs.mac) { prefs.mac = m; LS.set('prefs', prefs); fillSettings(); }
@@ -67,6 +67,16 @@ async function open() {
   link.status = 'connecting'; render();
   setPill('busy', link.retry ? `Reconnecting (try ${link.retry + 1})` : 'Connecting');
   try {
+    // A heater remembered from a previous visit must be heard advertising
+    // before Chrome will connect ("no longer in range" otherwise).
+    if (link.remembered && dev.watchAdvertisements && !dev.gatt.connected) {
+      setPill('busy', 'Listening for the heater');
+      await withTimeout(new Promise((res, rej) => {
+        const ac = new AbortController();
+        dev.addEventListener('advertisementreceived', () => { ac.abort(); res(); }, { once: true });
+        dev.watchAdvertisements({ signal: ac.signal }).catch(rej);
+      }), 10000, 'listening for the heater');
+    }
     const server = await withTimeout(dev.gatt.connect(), 12000, 'connect');
     let ch = null, wch = null;
     for (const svcId of P.SERVICE_UUIDS) {
@@ -557,7 +567,7 @@ function boot() {
     navigator.bluetooth.getDevices().then(list => {
       const id = LS.get('deviceId', null), name = LS.get('deviceName', null);
       const dev = list.find(d => id && d.id === id) || list.find(d => name && d.name === name) || (list.length === 1 ? list[0] : null);
-      if (dev) { useDevice(dev); link.wantConnected = true; log('Found the last heater, connecting'); open(); }
+      if (dev) { useDevice(dev); link.remembered = true; link.wantConnected = true; log('Found the last heater, connecting'); open(); }
       else hint('Tap Connect once and pick the heater. After that it connects by itself when you open the app.');
     }).catch(() => hint(''));
   } else if (navigator.bluetooth) {
