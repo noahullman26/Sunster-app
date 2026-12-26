@@ -32,6 +32,9 @@ export function newState(cfg = DEFAULTS) {
 export function tableRate(st, cfg) {
   if (!st || !st.running) return 0;
   if (st.mode === 'ventilation') return 0;
+  // Where the heater reports its phase, only burning phases use fuel.
+  if (st.phase === 'Igniting') return cfg.rates[0];
+  if (st.phase && st.phase !== 'Running') return 0; // self-test, cooling down, standby (auto waiting), fan only
   if (st.mode === 'max') return cfg.maxRate;
   const lvl = st.level;
   if (!lvl) return cfg.rates[4];

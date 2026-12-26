@@ -90,6 +90,8 @@ export const AA = {
   power: (on, pin) => buildAA55(3, on ? 1 : 0, pin),
   mode: (m, pin) => buildAA55(2, m, pin), // 1 level, 2 temperature
   value: (v, pin) => buildAA55(4, v, pin), // level or target temperature
+  setClock: (minutes, pin) => buildAA55(10, minutes, pin), // 60 * hour + minute
+  autoStartStop: (on, pin) => buildAA55(18, on ? 1 : 0, pin), // the panel's RUE mode; state in byte 31
 };
 
 // ---------- Fault tables ----------

@@ -150,3 +150,16 @@ test("real frame: run phase, heater clock, timer, auto start/stop", () => {
   assert.deepEqual(s.timer, { start: 330, dur: 0, on: false });
   assert.equal(s.autoStartStop, false);
 });
+test('auto start/stop command (AirHeaterBLE cmd 18)', () => {
+  assert.equal(P.hex(P.AA.autoStartStop(true, 1234)), 'aa 55 0c 22 12 01 00 41');
+  assert.equal(P.hex(P.AA.autoStartStop(false, 1234)), 'aa 55 0c 22 12 00 00 40');
+});
+test('set clock command (AirHeaterBLE cmd 10, minutes since midnight)', () => {
+  assert.equal(P.hex(P.AA.setClock(11 * 60 + 42, 1234)), 'aa 55 0c 22 0a be 02 ' + ((12 + 34 + 10 + 0xbe + 2) & 255).toString(16));
+});
+test('fuel: no burn while cooling down or waiting in auto mode', () => {
+  const cfg = F.DEFAULTS;
+  assert.equal(F.tableRate({ running: true, mode: 'temperature', phase: 'Cooling down', level: null }, cfg), 0);
+  assert.equal(F.tableRate({ running: true, mode: 'temperature', phase: 'Standby', level: null }, cfg), 0);
+  assert.ok(F.tableRate({ running: true, mode: 'temperature', phase: 'Running', level: null }, cfg) > 0);
+});

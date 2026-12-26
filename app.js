@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=12';
-import * as F from './fuel.js?v=12';
+import * as P from './protocol.js?v=13';
+import * as F from './fuel.js?v=13';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -247,7 +247,8 @@ function handle(r, rawBytes) {
   needMac(false);
   if (r.aa) link.proto = 'aa';
   else if (link.proto !== 'v21') link.proto = r.encrypted ? 'v21' : 'cbff';
-  $('raw').textContent = `${r.status.protocol}${r.encrypted ? ' (decrypted)' : ''}\n` + P.hex(rawBytes.length ? (r.encrypted && mac ? P.xorV21(rawBytes, mac) : rawBytes) : []);
+  const shown = r.aa && rawBytes.length >= 48 ? P.xorAA(rawBytes) : r.encrypted && mac ? P.xorV21(rawBytes, mac) : rawBytes;
+  $('raw').textContent = `${r.status.protocol}\n` + P.hex(shown);
   onStatus(r.status);
 }
 
@@ -265,6 +266,7 @@ function onStatus(s) {
     trend = trend.filter(x => now - x.t < 6 * 3.6e6);
     LS.set('trend', trend);
   }
+  trackAutoCycles(s);
   F.observe(fuel, s, Date.now(), outsideC());
   F.save(fuel);
   if (first) log(`First status: ${s.protocol}, ${s.running ? 'running' : 'off'}, ${s.volts} V`);
@@ -440,6 +442,12 @@ function render() {
 
   renderTrend(s);
   renderClock(s);
+  const rueOk = !!s && link.proto === 'aa' && s.autoStartStop != null;
+  $('rue').hidden = !rueOk || !prefs.control;
+  $('rue').disabled = !controlOk() || pending;
+  $('setClock').hidden = !(s && link.proto === 'aa' && prefs.control);
+  $('setClock').disabled = !controlOk() || pending;
+  if (rueOk) $('rue').textContent = s.autoStartStop ? 'Turn auto start/stop off' : 'Turn auto start/stop on';
 
   // readings
   const rd = [];
@@ -506,10 +514,49 @@ function renderClock(s) {
       rows.push(['Heater clock', hm(s.clockMin) + (off > 5 ? ` (phone says ${hm(phoneMin)})` : '')]);
     } else rows.push(['Heater clock', 'not reported']);
     rows.push(['Timer', !s.timer ? 'not reported' : s.timer.on ? `on: starts ${hm(s.timer.start)}, ${s.timer.dur === 65535 ? 'runs until stopped' : s.timer.dur + ' min'}` : 'off']);
-    rows.push(['Auto start/stop', s.autoStartStop == null ? 'not reported' : s.autoStartStop ? 'on' : 'off']);
+    let auto = s.autoStartStop == null ? 'not reported' : s.autoStartStop ? 'on' : 'off';
+    if (s.autoStartStop) {
+      const w = autoSwing();
+      const waiting = !s.running || s.phase === 'Standby';
+      if (waiting) auto = w.restart != null ? `waiting, restarts near ${fmtC(s.targetC + w.restart)}` : 'waiting for the room to cool';
+      else auto = w.stop != null ? `heating, stops near ${fmtC(s.targetC + w.stop)}` : 'heating';
+    }
+    rows.push(['Auto start/stop', auto]);
     rows.push(['Run phase', s.phase || (s.runStep != null ? `step ${s.runStep}` : '--')]);
   }
   el.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+}
+
+function setClockFromPhone() {
+  if (!controlOk() || link.proto !== 'aa') return;
+  const d = new Date(), m = d.getHours() * 60 + d.getMinutes();
+  cmd(() => P.AA.setClock(m, pin()), `heater clock ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`);
+}
+
+// Learn the real auto start/stop swing: note the room temperature (relative to
+// the target) each time auto mode stops or restarts the heater.
+let prevAuto = null;
+function trackAutoCycles(s) {
+  if (s.autoStartStop !== true || s.targetC == null) { prevAuto = null; return; }
+  const now = { run: s.running && s.phase !== 'Cooling down', t: Date.now() };
+  if (prevAuto && prevAuto.run !== now.run) {
+    const cycles = LS.get('autoCycles', []);
+    cycles.push({ t: now.t, kind: now.run ? 'restart' : 'stop', roomC: s.cabin, targetC: s.targetC });
+    LS.set('autoCycles', cycles.slice(-40));
+    log(`Auto ${now.run ? 'restarted' : 'stopped'} at room ${fmtC(s.cabin)} (target ${fmtC(s.targetC)})`);
+  }
+  prevAuto = now;
+}
+function autoSwing() {
+  const c = LS.get('autoCycles', []);
+  const avg = k => { const xs = c.filter(x => x.kind === k).map(x => x.roomC - x.targetC); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; };
+  return { stop: avg('stop'), restart: avg('restart'), n: c.length };
+}
+
+function toggleRue() {
+  if (!controlOk() || link.proto !== 'aa' || st.autoStartStop == null) return;
+  const on = !st.autoStartStop;
+  cmd(() => P.AA.autoStartStop(on, pin()), `auto start/stop ${on ? 'on' : 'off'}`);
 }
 
 function updateAge() { if (st) render(); }
@@ -589,6 +636,8 @@ function boot() {
   $('disconnect').onclick = close;
   $('pickAll').onclick = pick;
   $('power').onclick = powerToggle;
+  $('rue').onclick = toggleRue;
+  $('setClock').onclick = setClockFromPhone;
   $('minus').onclick = () => step(-1);
   $('plus').onclick = () => step(1);
   $('modeLevel').onclick = () => setMode('level');
@@ -614,6 +663,7 @@ function boot() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       applyWake(); refreshOutside(false);
+      if (link.status === 'on') { link.lastRx = Date.now(); send(statusFrame(), 'status'); log('App back in front, checking the link'); }
       if (link.wantConnected && link.status === 'off') { link.retry = 0; open(); }
     }
   });
