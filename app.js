@@ -573,7 +573,7 @@ function boot() {
       else hint('Tap Connect and pick the heater.');
     }).catch(() => hint(''));
   } else if (navigator.bluetooth) {
-    hint('Tap Connect and pick the heater. Chrome asks each time the app opens.');
+    hint('Tap Connect and pick the heater. To skip this, see "Connecting" in Settings.');
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (pendingAction) { try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ } }
