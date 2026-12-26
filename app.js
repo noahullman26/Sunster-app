@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=18';
-import * as F from './fuel.js?v=18';
+import * as P from './protocol.js?v=19';
+import * as F from './fuel.js?v=19';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -30,7 +30,7 @@ let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
-const APP_VERSION = 18;
+const APP_VERSION = 19;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
@@ -473,6 +473,13 @@ function render() {
     ['Last reply', link.lastRx ? ago(link.lastRx) : '--'],
   ];
   if (s) dg.push(['Temperatures', `room ${fmtC(s.cabin, 1)}, target ${fmtC(s.targetC)}`], ['Heater case (unit unverified)', `raw ${s.caseTemp} · ${fmtC(s.caseTemp)} if the raw value is Celsius`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting (unverified)', s.tankSetting == null ? 'not reported' : `raw ${s.tankSetting}`], ['Pump setting (unverified)', s.pumpSetting == null ? 'not reported' : `raw ${s.pumpSetting}`], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
+  const vf = s ? [
+    ['En02 combustion chamber', `app raw ${s.caseTemp} (${fmtC(s.caseTemp)} if Celsius)`],
+    ['En03 supply voltage', `app ${s.volts.toFixed(1)} V`],
+    ['En05 panel temperature', `app room ${fmtC(s.cabin, 1)}`],
+    ['Any F item showing tank or pump size', `app raw tank ${s.tankSetting ?? '-'}, pump ${s.pumpSetting ?? '-'}`],
+  ] : [];
+  $('verify').innerHTML = vf.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') || '<p class="hint">Connect first.</p>';
   $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
 }

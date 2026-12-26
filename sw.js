@@ -1,5 +1,5 @@
 // Offline cache so the app opens aboard with no internet. Bump VERSION when files change.
-const VERSION = 'heater-v18';
+const VERSION = 'heater-v19';
 const FILES = ['./', 'index.html', 'app.js', 'protocol.js', 'fuel.js', 'manifest.webmanifest', 'icon-96.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
