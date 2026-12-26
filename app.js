@@ -12,7 +12,9 @@ const LS = {
 };
 
 // ---------- state ----------
-const prefs = Object.assign({ mac: '', pin: 1234, mode: 'level', level: 5, tempC: 22, tempF: 72, wake: false, outsideOn: false, unit: 'auto' }, LS.get('prefs', {}));
+const prefs = Object.assign({ mac: '', pin: 1234, mode: 'level', level: 5, tempC: 20, tempF: 68, wake: false, outsideOn: false, unit: 'auto' }, LS.get('prefs', {}));
+// Version 1 stored the heater's Celsius target as Fahrenheit. Drop anything it saved.
+if (LS.get('schema', 1) < 3) { prefs.tempC = 20; prefs.tempF = 68; LS.set('prefs', prefs); LS.set('schema', 3); }
 let fuel = F.load();
 const link = {
   device: null, ch: null, wch: null, status: 'off', // off | connecting | on | locked
@@ -135,8 +137,8 @@ function tick() {
   const now = Date.now();
   // Watchdog: a link that is "connected" but silent is the classic flaky
   // Bluetooth state. Drop it and reconnect instead of waiting forever.
-  if (now - link.lastRx > 12000) {
-    log('No reply for 12 s, restarting the link');
+  if (now - link.lastRx > 25000) {
+    log('No reply for 25 s, restarting the link');
     try { link.device.gatt.disconnect(); } catch { /* ignore */ }
     return;
   }
@@ -281,6 +283,7 @@ function powerToggle() {
 function applySetting() {
   // Only while running: on Sunster V2.1 a level or temperature frame also means "power on".
   if (!st || !st.running) return;
+  if (Date.now() - link.lastStatusAt > 15000) { log('Not sent: no fresh reading from the heater'); return; }
   const mac = P.normalizeMac(prefs.mac);
   if (link.proto === 'aa') {
     const v = prefs.mode === 'level' ? prefs.level : prefs.tempC;
@@ -299,7 +302,9 @@ function step(d) {
   LS.set('prefs', prefs); render();
   clearTimeout(applyTimer); applyTimer = setTimeout(applySetting, 900); // let taps settle
 }
-function setMode(m) { userEditAt = Date.now(); prefs.mode = m; LS.set('prefs', prefs); render(); clearTimeout(applyTimer); applyTimer = setTimeout(applySetting, 900); }
+function setMode(m) {
+  if (m === prefs.mode) return; // tapping the mode you're already in sends nothing
+  userEditAt = Date.now(); prefs.mode = m; LS.set('prefs', prefs); render(); clearTimeout(applyTimer); applyTimer = setTimeout(applySetting, 900); }
 
 // ---------- outside temperature (optional) ----------
 function outsideC() { return outside && Date.now() - outside.at < 3 * 3.6e6 ? outside.c : null; }
