@@ -230,7 +230,9 @@ function parseAA(b, encrypted) {
   if (encrypted) {
     s.unitF = false; s.heaterF = aa66 && b[27] === 1;
     s.target = b[9];
-    s.level = clamp(b[10], 1, 10);
+    // Byte 10 is the level setting. In temperature mode the heater picks its own
+    // output and doesn't report it (byte 10 stayed 1 at both 46 F and 77 F targets).
+    s.level = m === 2 ? null : clamp(b[10], 1, 10);
     s.volts = (256 * b[11] + b[12]) / 10;
     s.caseTemp = (256 * b[13] + b[14]) << 16 >> 16;
     s.cabin = ((256 * b[32] + b[33]) << 16 >> 16) / 10;

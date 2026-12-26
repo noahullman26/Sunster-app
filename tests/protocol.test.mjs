@@ -139,7 +139,7 @@ test("Noah's real AA66 encrypted frame decodes sanely", () => {
   assert.equal(s.protocol, 'AA66 encrypted');
   assert.equal(s.running, true); assert.equal(s.mode, 'temperature');
   assert.equal(s.target, 77); assert.equal(s.targetF, true); assert.equal(s.targetC, 25);
-  assert.equal(s.cabin, 22); assert.equal(s.heaterF, true); assert.equal(s.volts, 13.3);
+  assert.equal(s.level, null); assert.equal(s.cabin, 22); assert.equal(s.heaterF, true); assert.equal(s.volts, 13.3);
   assert.equal(s.fault, null); assert.equal(s.tankSetting, 1); assert.equal(s.pumpSetting, 1);
 });
 test("real frame: run phase, heater clock, timer, auto start/stop", () => {

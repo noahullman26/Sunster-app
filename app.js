@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js';
-import * as F from './fuel.js';
+import * as P from './protocol.js?v=12';
+import * as F from './fuel.js?v=12';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -376,7 +376,7 @@ function render() {
   const fresh = s && Date.now() - link.lastStatusAt < 15000;
   $('cabin').textContent = s ? fmtC(s.cabin) : '--';
   let line = !s ? (connected ? 'Waiting for the heater' : 'Tap Connect to find the heater')
-    : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtC(s.targetC)}, gear ${s.level}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
+    : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtC(s.targetC)}${s.level ? `, gear ${s.level}` : ''}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
       : 'Off';
   if (s && s.phase && s.phase !== 'Running' && s.phase !== 'Standby') line = `${s.phase} · ` + line;
   if (s && !fresh) line += ' · last seen ' + ago(link.lastStatusAt);
@@ -639,6 +639,11 @@ function boot() {
   if (pendingAction === 'refill') { pendingAction = null; $('added').value = ''; $('toFull').checked = true; $('fillDlg').showModal(); }
   if (pendingAction === 'off') $('stateLine').textContent = 'Connecting to turn the heater off';
   applyWake();
+  try {
+    const checks = P.MANUAL_CHECKS || {};
+    $('faultTable').innerHTML = Object.entries(P.FAULTS.XMZ).map(([k, [e, name]]) => `<div><b>${esc(e || 'Code ' + k)} · ${esc(name)}</b><span>${esc(checks[k] || '')}</span></div>`).join('');
+    $('faultTable').className = 'ft';
+  } catch (e) { log('Help table: ' + e.message); }
   render();
   setInterval(render, 5000);
 }

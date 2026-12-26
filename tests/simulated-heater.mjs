@@ -116,6 +116,7 @@ check('CO fault shown as danger', el('fault').dataset.l === 'danger');
 check('power disabled after CO', el('power').disabled === true);
 heater.fault = 0;
 // 8. Fuel numbers present
+check('help fault table is filled in', /E-08/.test(el('faultTable').innerHTML) && /E-11/.test(el('faultTable').innerHTML), el('faultTable').innerHTML.slice(0, 80));
 check('fuel shows litres', /L of 5/.test(el('fuelL').textContent), el('fuelL').textContent);
 console.log('log tail:\n' + el('log').textContent.split('\n').slice(-12).join('\n'));
 process.exit();
