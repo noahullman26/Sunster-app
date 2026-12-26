@@ -26,6 +26,11 @@ and estimates fuel left.
 
 ## Safety
 
+The app is **read-only until you turn on "Allow control" in Settings**. Even then it
+sends nothing on connect, reconnect or page load, and every value it sends comes
+from the heater's own latest reading (plus your taps). Power on resumes what the
+heater itself last ran. Nothing saved on the phone is ever sent to the heater.
+
 The app sends only: status request, PIN handshake, power on, power off, set level,
 set target temperature. It never writes the heater's settings, and it has no
 command that could override the heater's own shutdowns or the CO remote; those

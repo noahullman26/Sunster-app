@@ -52,6 +52,7 @@ const device = { name: 'Heater-TB10', addEventListener(t, f) { dropListener = f;
 Object.defineProperty(globalThis, 'navigator', { value: { bluetooth: { requestDevice: async () => device }, onLine: false, vibrate() {} }, configurable: true });
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const controlWrites = () => heater.writes.map(h => P.xorV21(P.fromHex(h), MAC)).filter(d => P.isValidFeaa(d) && d[6] === 0x01).map(d => [d[7], d[8], d[9]]);
 await import('../app.js');
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${ok ? '' : extra}`); if (!ok) process.exitCode = 1; };
 
@@ -62,6 +63,10 @@ check('asks for MAC when locked', el('needMac').hidden === false, el('pillText')
 el('mac').value = 'dc:32:62:35:28:d3'; el('pin').value = '1234'; el('tank').value = '5'; el('low').value = '1'; el('maxRate').value = '0.5';
 el('saveSettings').onclick(); await sleep(7000);
 check('connected and authed', el('pillText').textContent === 'Connected', el('pillText').textContent);
+check('read-only by default: power hidden and disabled', el('power').disabled === true);
+el('power').onclick(); await sleep(1500);
+check('read-only: tapping On sends nothing', controlWrites().length === 0, JSON.stringify(controlWrites()));
+el('control').checked = true; el('control').onchange({ target: el('control') }); await sleep(3500);
 check('shows 15 C room as 59°F when the heater display is in F', el('cabin').textContent === '59°F', el('cabin').textContent);
 check('power button enabled', el('power').disabled === false, JSON.stringify({pill: el('pillText').textContent, diag: el('diag').innerHTML.slice(0,300), state: el('stateLine').textContent}));
 // 3. Power on.
@@ -76,14 +81,36 @@ heater.fault = 8; await sleep(4000);
 check('fault E-08 decoded', el('faultTitle').textContent === 'E-08 Out of fuel, shutdown', el('faultTitle').textContent);
 heater.fault = 0; await sleep(3500);
 check('fault clears', el('fault').hidden === true);
+// 5b. Temperature mode with a Celsius target set on the heater: + must send 26 C, never 46.
+heater.mode = 2; heater.param = 25; heater.gear = 4; await sleep(4000);
+const before = controlWrites().length;
+check('shows heater target 25 C as 77°F', el('setVal').textContent === '77°F', el('setVal').textContent);
+el('plus').onclick(); await sleep(4500);
+const last = controlWrites().slice(before);
+check('+ from a 25 C target sends 26 C', last.length === 1 && last[0][1] === 2 && last[0][2] === 26, JSON.stringify(last));
+heater.param = 77; await sleep(4000); // now heater keeps it in F
+const b2 = controlWrites().length;
+el('minus').onclick(); await sleep(4500);
+const l2 = controlWrites().slice(b2);
+check('- from a 77 F target sends 76 F', l2.length === 1 && l2[0][2] === 76, JSON.stringify(l2));
+// No commands without taps: watch 10 s of status, then a drop and reconnect.
+const b3 = controlWrites().length;
+await sleep(7000);
 // 6. Drop and reconnect.
 device.gatt.disconnect(); await sleep(500);
 check('shows retry after drop', /retrying|Reconnecting/.test(el('pillText').textContent), el('pillText').textContent);
 await sleep(6000);
 check('reconnected and authed again', el('pillText').textContent === 'Connected', el('pillText').textContent);
+check('nothing sent by itself across polls, drop and reconnect', controlWrites().length === b3, JSON.stringify(controlWrites().slice(b3)));
 // 7. CO fault blocks restart.
 el('power').onclick(); await sleep(3500); // off
 check('heater off', heater.running === false);
+const offCmd = controlWrites().at(-1);
+check('off command echoes the heater\'s own mode and target', offCmd[0] === 0 && offCmd[1] === 2 && offCmd[2] === 76, JSON.stringify(offCmd));
+el('power').onclick(); await sleep(3500); // on again
+const onCmd = controlWrites().at(-1);
+check('on uses what the heater last ran (temp 76 F)', onCmd[0] === 1 && onCmd[1] === 2 && onCmd[2] === 76, JSON.stringify(onCmd));
+el('power').onclick(); await sleep(3500);
 heater.fault = 11; await sleep(3500);
 check('CO fault shown as danger', el('fault').dataset.l === 'danger');
 check('power disabled after CO', el('power').disabled === true);
