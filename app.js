@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=13';
-import * as F from './fuel.js?v=13';
+import * as P from './protocol.js?v=14';
+import * as F from './fuel.js?v=14';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -30,6 +30,7 @@ let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
+const APP_VERSION = 14;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
@@ -380,7 +381,9 @@ function render() {
   let line = !s ? (connected ? 'Waiting for the heater' : 'Tap Connect to find the heater')
     : s.running ? `Running · ${s.mode === 'temperature' ? `target ${fmtC(s.targetC)}${s.level ? `, gear ${s.level}` : ''}` : s.mode === 'max' ? 'max heat' : s.mode === 'ventilation' ? `fan only, ${s.level}` : `level ${s.level}`}`
       : 'Off';
-  if (s && s.phase && s.phase !== 'Running' && s.phase !== 'Standby') line = `${s.phase} · ` + line;
+  if (s && s.running && s.phase === 'Standby') line = s.autoStartStop ? `Off, waiting (auto start/stop) · restarts when the room cools below ${fmtC(s.targetC)}` : 'On, standing by';
+  else if (s && s.running && s.phase === 'Cooling down') line = 'Cooling down (not burning)';
+  else if (s && s.phase && s.phase !== 'Running') line = `${s.phase} · ` + line;
   if (s && !fresh) line += ' · last seen ' + ago(link.lastStatusAt);
   $('stateLine').textContent = line;
 
@@ -462,6 +465,7 @@ function render() {
   $('readings').innerHTML = rd.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') || '<p class="hint">Nothing yet.</p>';
 
   const dg = [
+    ['App version', String(APP_VERSION)],
     ['Protocol', link.proto === 'v21' ? 'Sunster V2.1' : link.proto === 'cbff' ? 'Sunster CBFF' : link.proto === 'aa' ? 'AirHeaterBLE' : 'not identified'],
     ['PIN', link.proto === 'v21' ? (link.authed ? 'accepted' : 'not yet') : 'n/a'],
     ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
