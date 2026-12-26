@@ -99,6 +99,7 @@ dialog::backdrop{background:#0008}
       <button class="primary" id="connect">Connect</button>
       <button id="disconnect" hidden>Disconnect</button>
     </div>
+    <p class="hint" id="autoHint" hidden></p>
   </section>
 
   <section>
@@ -153,6 +154,8 @@ dialog::backdrop{background:#0008}
         <button id="resetLearn">Forget learned burn rate</button>
       </div>
       <label class="row" style="color:inherit"><input type="checkbox" id="wake" style="width:auto"> Keep the screen on while this page is open</label>
+      <h2 style="margin-top:16px">Connect automatically</h2>
+      <p class="hint">Chrome on Android only lets a page reconnect to a Bluetooth device without a tap if one setting is on. Type chrome://flags in Chrome's address bar, search for "Web Bluetooth", set "Use the new permissions backend for Web Bluetooth" to Enabled, and restart Chrome. Then tap Connect once more; after that the app connects on its own when you open it.</p>
     </details>
   </section>
 

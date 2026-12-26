@@ -44,7 +44,7 @@ async function pick() {
   try {
     const dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: P.SERVICE_UUIDS });
     useDevice(dev);
-    LS.set('deviceName', dev.name || '');
+    LS.set('deviceName', dev.name || ''); LS.set('deviceId', dev.id || '');
     const m = P.normalizeMac((dev.name || '').match(/[0-9a-f]{2}([:-]?[0-9a-f]{2}){5}/i)?.[0]);
     if (m && !prefs.mac) { prefs.mac = m; LS.set('prefs', prefs); fillSettings(); }
     link.wantConnected = true;
@@ -516,12 +516,18 @@ function boot() {
   refreshOutside(false);
 
   // Reconnect to the last heater without the picker, where Chrome allows it.
+  // On Android this needs the Chrome flag "Use the new permissions backend for
+  // Web Bluetooth"; without it Chrome insists on one tap and the chooser.
+  const hint = t => { $('autoHint').textContent = t; $('autoHint').hidden = !t; };
   if (navigator.bluetooth?.getDevices) {
     navigator.bluetooth.getDevices().then(list => {
-      const name = LS.get('deviceName', null);
-      const dev = list.find(d => name && d.name === name) || (list.length === 1 ? list[0] : null);
+      const id = LS.get('deviceId', null), name = LS.get('deviceName', null);
+      const dev = list.find(d => id && d.id === id) || list.find(d => name && d.name === name) || (list.length === 1 ? list[0] : null);
       if (dev) { useDevice(dev); link.wantConnected = true; log('Found the last heater, connecting'); open(); }
-    }).catch(() => { /* not supported here */ });
+      else hint('Tap Connect once and pick the heater. After that it connects by itself when you open the app.');
+    }).catch(() => hint(''));
+  } else if (navigator.bluetooth) {
+    hint('Chrome needs one tap to reconnect after the app reopens. To skip it, see "Connect automatically" in Settings.');
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (pendingAction) { try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ } }
