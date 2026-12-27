@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=19';
-import * as F from './fuel.js?v=19';
+import * as P from './protocol.js?v=20';
+import * as F from './fuel.js?v=20';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -30,7 +30,7 @@ let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
-const APP_VERSION = 19;
+const APP_VERSION = 20;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
@@ -366,6 +366,7 @@ async function refreshOutside(ask) {
 }
 
 // ---------- rendering ----------
+const altFt = s => s.altitude == null ? '--' : `${Math.round(s.altFeet ? s.altitude : s.altitude * 3.281)} ft`;
 // Display unit: your choice in Settings, or the heater's own display setting.
 const dispF = () => (prefs.unit === 'F' ? true : prefs.unit === 'C' ? false : st?.heaterF ?? true);
 const fmtC = (c, dec = 0) => (c == null || Number.isNaN(c) ? '--' : `${(dispF() ? c * 9 / 5 + 32 : c).toFixed(dec)}°${dispF() ? 'F' : 'C'}`);
@@ -457,6 +458,7 @@ function render() {
   if (s) {
     if (!fresh) rd.push(['Last reading', `${asOf(link.lastStatusAt)} (not live)`]);
     rd.push(['Room (heater sensor)', fmtC(s.cabin, 1)]);
+    rd.push(['Heater case', fmtC(s.caseTemp)]);
     rd.push(['Supply voltage', `${s.volts.toFixed(1)} V`]);
     rd.push(['CO', s.coPpm == null ? 'not reported' : `${s.coPpm.toFixed(0)} ppm`]);
     rd.push(['Outside (Open-Meteo)', oc == null ? (prefs.outsideOn ? 'looking up' : 'off') : `${fmtC(oc)} at ${asOf(outside.at)}`]);
@@ -472,11 +474,13 @@ function render() {
     ['Device', link.device?.name || LS.get('deviceName', '') || '--'],
     ['Last reply', link.lastRx ? ago(link.lastRx) : '--'],
   ];
-  if (s) dg.push(['Temperatures', `room ${fmtC(s.cabin, 1)}, target ${fmtC(s.targetC)}`], ['Heater case (unit unverified)', `raw ${s.caseTemp} · ${fmtC(s.caseTemp)} if the raw value is Celsius`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting (unverified)', s.tankSetting == null ? 'not reported' : `raw ${s.tankSetting}`], ['Pump setting (unverified)', s.pumpSetting == null ? 'not reported' : `raw ${s.pumpSetting}`], ['Altitude', s.altitude != null ? `${s.altitude} ${s.altFeet ? 'ft' : 'm'}` : '--'], ['Firmware', `${s.hw ?? '-'} / ${s.sw ?? '-'}`]);
+  if (s) dg.push(['Temperatures', `room ${fmtC(s.cabin, 1)}, target ${fmtC(s.targetC)}`], ['Heater case', `${fmtC(s.caseTemp)} (raw ${s.caseTemp})`], ['Run state / step', `${s.runState} / ${s.runStep}`], ['Board', s.mainboard ?? '--'], ['Tank setting (unverified)', s.tankSetting == null ? 'not reported' : `raw ${s.tankSetting}`], ['Pump setting (unverified)', s.pumpSetting == null ? 'not reported' : `raw ${s.pumpSetting}`], ['Altitude', altFt(s)]);
+  if (s && s.mainboard == null) dg.splice(dg.findIndex(r => r[0] === 'Board'), 1);
   const vf = s ? [
-    ['En02 combustion chamber', `app raw ${s.caseTemp} (${fmtC(s.caseTemp)} if Celsius)`],
-    ['En03 supply voltage', `app ${s.volts.toFixed(1)} V`],
-    ['En05 panel temperature', `app room ${fmtC(s.cabin, 1)}`],
+    ['En02 combustion chamber', `app ${fmtC(s.caseTemp)} · verified Dec 27: panel 320°F, app 322°F`],
+    ['En03 supply voltage', `app ${s.volts.toFixed(1)} V · verified Dec 27: panel 13 V, app 13.3 V`],
+    ['En05 panel temperature', `app room ${fmtC(s.cabin, 1)} · verified Dec 27: panel 69.0°F, app 69.8°F`],
+    ['En06 altitude', `app ${altFt(s)} · verified Dec 27: panel 0.3 kft, app 328 ft`],
     ['Any F item showing tank or pump size', `app raw tank ${s.tankSetting ?? '-'}, pump ${s.pumpSetting ?? '-'}`],
   ] : [];
   $('verify').innerHTML = vf.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') || '<p class="hint">Connect first.</p>';
@@ -507,10 +511,11 @@ function renderTrend(s) {
   const rMin = rs.length ? Math.min(...rs) - 1 : 0, rMax = rs.length ? Math.max(...rs) + 1 : 1;
   const yr = r => H - pad - (H - 2 * pad) * (r - rMin) / (rMax - rMin);
   const rpath = rp.map((p, i) => `${i && p.t - rp[i - 1].t <= 3 * 60e3 ? 'L' : 'M'}${x(p.t).toFixed(1)},${yr(p.rm).toFixed(1)}`).join('');
-  svg.innerHTML = `<path d="${path(yc, 'c')}" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="3 3"/>`
+  svg.innerHTML = `<path d="${path(yc, 'c')}" fill="none" stroke="#e5484d" stroke-width="1.5"/>`
     + (rp.length > 1 ? `<path d="${rpath}" fill="none" stroke="#ff7a1a" stroke-width="2"/>` : '')
     + `<path d="${path(yv, 'v')}" fill="none" stroke="#4aa3ff" stroke-width="1.5"/>`
     + `<text x="6" y="14" fill="#ff7a1a" font-size="11">room ${rs.length ? esc(fmtC(rs[rs.length - 1], 1)) : '--'}</text>`
+    + `<text x="6" y="28" fill="#e5484d" font-size="11">case ${esc(fmtC(cs[cs.length - 1]))}</text>`
     + `<text x="${W - 6}" y="14" fill="#4aa3ff" font-size="11" text-anchor="end">${vs[vs.length - 1].toFixed(1)} V (low ${Math.min(...vs).toFixed(1)})</text>`
     + `<text x="${W - 6}" y="${H - 6}" fill="currentColor" opacity=".6" font-size="10" text-anchor="end">last ${hrs} h</text>`;
   // Flameout hint: running for the whole last 10 min, case down 30%+ from its peak and below 80 C.
