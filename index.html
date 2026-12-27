@@ -233,6 +233,10 @@ details details{margin:10px 0 0;padding:0 0 0 4px}details details>summary{font-w
       <label>Check against the panel</label>
       <p class="hint">The numbers come straight from the heater; what isn't confirmed is what some of them mean. Open the engineering menu (heater running, hold Up and Down 3 s) and compare each screen with the app's value at the same moment. Best done while it's burning.</p>
       <div class="grid" id="verify"></div>
+      <label>Gear finder</label>
+      <p class="hint">Open En04 on the panel (heater running in temperature mode). When it shows a level, type that number here and tap Save within a few seconds. Repeat when it shows a different level. Read-only: nothing is sent to the heater.</p>
+      <div class="row"><input id="gearLevel" type="number" min="1" max="10" inputmode="numeric" placeholder="En04 level" style="width:8em"><button id="gearSave">Save snapshot</button><button id="gearClear">Clear</button></div>
+      <p class="hint" id="gearOut"></p>
       <label>Last frame from the heater (decrypted)</label>
       <pre id="raw">none yet</pre>
       <label>Log</label>
@@ -256,6 +260,6 @@ details details{margin:10px 0 0;padding:0 0 0 4px}details details>summary{font-w
   </form>
 </dialog>
 
-<script type="module" src="app.js?v=20"></script>
+<script type="module" src="app.js?v=21"></script>
 </body>
 </html>
