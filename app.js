@@ -2,8 +2,8 @@
 // Talks only status, power, level and target temperature. It never writes the
 // heater's settings and has no way to override its safety shutdowns or the CO
 // remote; those live in the heater's own controller.
-import * as P from './protocol.js?v=21';
-import * as F from './fuel.js?v=21';
+import * as P from './protocol.js?v=22';
+import * as F from './fuel.js?v=22';
 
 const $ = id => document.getElementById(id);
 const LS = {
@@ -24,14 +24,14 @@ const link = {
   queue: Promise.resolve(), probeFlip: false,
 };
 let st = null; // last decoded status
-let lastFrame = null; // last decrypted frame bytes (for the gear finder)
+let lastFrame = null; // last decrypted frame bytes
 let trend = LS.get('trend', []); // [{t, c: case C, v: volts, r: running}] last 6 h, one point per 30 s
 let outside = LS.get('outside', null); // {c, at}
 let lowAlerted = LS.get('lowAlerted', false);
 // Home-screen shortcuts open the app with ?action=refill or ?action=off.
 let pendingAction = new URLSearchParams(location.search || '').get('action');
 
-const APP_VERSION = 21;
+const APP_VERSION = 22;
 // ---------- log ----------
 const logLines = [];
 function log(msg) {
@@ -252,6 +252,7 @@ function handle(r, rawBytes) {
   const shown = r.aa && rawBytes.length >= 48 ? P.xorAA(rawBytes) : r.encrypted && mac ? P.xorV21(rawBytes, mac) : rawBytes;
   $('raw').textContent = `${r.status.protocol}\n` + P.hex(shown);
   lastFrame = Array.from(shown);
+  recordFrame(shown, r.status);
   onStatus(r.status);
 }
 
@@ -367,32 +368,30 @@ async function refreshOutside(ask) {
   }, e => log('Location not available: ' + e.message), { maximumAge: 3.6e6, timeout: 15000 });
 }
 
-// ---------- gear finder ----------
-// Read-only. You type the level the panel shows on En04; the app saves the frame it
-// received at that moment. Bytes whose value tracks your levels across snapshots
-// are candidates for the live gear. Nothing is sent to the heater.
-function gearSnaps() { return LS.get('gearSnaps', []); }
-function gearCandidates(snaps) {
-  const lv = [...new Set(snaps.map(x => x.level))];
-  if (lv.length < 2) return null;
-  const n = Math.min(...snaps.map(x => x.bytes.length)), out = [];
-  for (let i = 0; i < n; i++) {
-    const pairs = snaps.map(x => [x.level, x.bytes[i]]);
-    // Same level must give the same byte, different levels different bytes, in the same order.
-    const ok = pairs.every(([a, b]) => pairs.every(([c, d]) => (a === c) === (b === d) && (a < c ? b < d : true)));
-    if (ok) out.push({ i, exact: pairs.every(([a, b]) => a === b) });
+// ---------- frame recorder ----------
+// Keeps the decrypted frames the heater sends (when something changes, at most one
+// per 10 s, last 12 h) so unknown bytes can be matched against the panel later,
+// e.g. the current gear on En04. Read-only; stays on the phone; Copy log includes it.
+let frames = LS.get('frames', []);
+function recordFrame(bytes, s) {
+  const now = Date.now(), hex = P.hex(bytes), last = frames[frames.length - 1];
+  if (last && (last.h === hex || now - last.t < 10000) && now - (last?.t || 0) < 60000) return;
+  frames.push({ t: now, h: hex, p: s.runStep });
+  frames = frames.filter(x => now - x.t < 12 * 3.6e6);
+  LS.set('frames', frames);
+}
+function varyingBytes() {
+  // Bytes that change while the heater is in its Running step, with their range.
+  const run = frames.filter(x => x.p === 3).map(x => x.h.split(' ').map(v => parseInt(v, 16)));
+  if (run.length < 3) return null;
+  const known = new Set([0, 1, 11, 12, 13, 14, 32, 33]); // header, voltage, case, room
+  const out = [];
+  for (let i = 0; i < run[0].length; i++) {
+    if (known.has(i)) continue;
+    const vs = run.map(r => r[i]); const lo = Math.min(...vs), hi = Math.max(...vs);
+    if (lo !== hi) out.push(`byte ${i}: ${lo}–${hi}`);
   }
   return out;
-}
-function renderGear() {
-  const snaps = gearSnaps(), el = $('gearOut'); if (!el) return;
-  const c = gearCandidates(snaps);
-  const list = snaps.map(x => `level ${x.level} at ${new Date(x.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`).join(', ');
-  el.textContent = !snaps.length ? 'No snapshots yet.'
-    : `${snaps.length} saved (${list}). `
-      + (c == null ? 'Need a second, different level to compare.'
-        : !c.length ? 'No byte tracks the level in these snapshots, so the gear may not be sent over Bluetooth.'
-        : 'Bytes that track the level: ' + c.map(x => `byte ${x.i}${x.exact ? ' (equals the level)' : ''}`).join(', ') + '. More snapshots at other levels narrow this down.');
 }
 
 // ---------- rendering ----------
@@ -514,6 +513,8 @@ function render() {
     ['Any F item showing tank or pump size', `app raw tank ${s.tankSetting ?? '-'}, pump ${s.pumpSetting ?? '-'}`],
   ] : [];
   $('verify').innerHTML = vf.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('') || '<p class="hint">Connect first.</p>';
+  const vb = varyingBytes();
+  dg.push(['Frames recorded', `${frames.length} (last 12 h)`], ['Unknown bytes changing while running', vb == null ? 'not enough running frames yet' : vb.length ? vb.join(', ') : 'none']);
   $('diag').innerHTML = dg.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('');
   $('factorLine').textContent = `Learned factor: ${fuel.factor.toFixed(2)} (1.00 means the table is right).`;
 }
@@ -690,16 +691,7 @@ function boot() {
   $('resetLearn').onclick = () => { fuel.factor = 1; fuel.model = {}; F.save(fuel); render(); log('Learned burn rate cleared'); };
   $('control').onchange = e => { prefs.control = e.target.checked; LS.set('prefs', prefs); log(prefs.control ? 'Control allowed' : 'Read-only'); render(); };
   $('wake').onchange = e => { prefs.wake = e.target.checked; LS.set('prefs', prefs); applyWake(); };
-  $('gearSave').onclick = () => {
-    const v = parseInt($('gearLevel').value, 10);
-    if (!(v >= 1 && v <= 10)) { log('Gear finder: enter the En04 level, 1 to 10'); return; }
-    if (!lastFrame || Date.now() - link.lastStatusAt > 15000) { log('Gear finder: no live frame, connect first'); return; }
-    const snaps = gearSnaps(); snaps.push({ t: Date.now(), level: v, bytes: lastFrame }); LS.set('gearSnaps', snaps.slice(-20));
-    log(`Gear finder: saved frame at level ${v}`); renderGear();
-  };
-  $('gearClear').onclick = () => { LS.set('gearSnaps', []); renderGear(); };
-  renderGear();
-  $('copyLog').onclick = async () => { try { await navigator.clipboard.writeText(logLines.join('\n') + '\n\n' + $('raw').textContent + '\n\nGear snapshots:\n' + gearSnaps().map(x => `L${x.level} ${new Date(x.t).toISOString()} ${P.hex(x.bytes)}`).join('\n')); log('Log copied'); } catch (e) { log('Copy failed: ' + e.message); } };
+  $('copyLog').onclick = async () => { try { await navigator.clipboard.writeText(logLines.join('\n') + '\n\n' + $('raw').textContent + '\n\nFrames (local time, run step, bytes):\n' + frames.map(x => `${new Date(x.t).toLocaleTimeString()} s${x.p} ${x.h}`).join('\n')); log('Log copied'); } catch (e) { log('Copy failed: ' + e.message); } };
   $('notify').onclick = async () => { try { const r = await globalThis.Notification.requestPermission(); log('Alerts: ' + r); $('notify').hidden = r === 'granted'; } catch (e) { log('Alerts not available'); } };
   if (globalThis.Notification?.permission === 'granted') $('notify').hidden = true;
   $('filled').onclick = () => { $('added').value = ''; $('toFull').checked = true; $('fillDlg').showModal(); };
